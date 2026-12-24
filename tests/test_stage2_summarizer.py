@@ -40,6 +40,12 @@ def test_single_chunk_contract_and_inherited_fields():
     assert call.kwargs == {"task_name": None, "model_name": "model-x", "max_tokens": 321}
 
 
+def test_summary_output_default_is_1500_and_outer_json_is_recovered():
+    assert SummarySettings().max_output_tokens == 1500
+    value = Summarizer._parse({"success": True, "response": 'Result follows: {"overview":"short","key_points":["one"]} done.'})
+    assert value["overview"] == "short"
+
+
 def test_map_reduce_preserves_order_and_partial_coverage():
     responses = [ok("块一", ["甲"]), {"success": False}, ok("块三", ["丙"]), ok("总览", ["甲", "丙"])]
     host = ctx(responses)

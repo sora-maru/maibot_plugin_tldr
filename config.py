@@ -122,7 +122,7 @@ class SummarySettings(PluginConfigBase):
         json_schema_extra={"label": "内容块上限"},
     )
     max_output_tokens: int = Field(
-        default=650, ge=128, le=3000, description="最终摘要生成的输出词元预算。",
+        default=1500, ge=128, le=4096, description="最终摘要生成的输出词元预算。",
         json_schema_extra={"label": "输出词元上限"},
     )
 

@@ -178,7 +178,7 @@ class TldrPlugin(MaiBotPlugin):
         if account_id and user_id == account_id:
             return
         processed = str(message.get("processed_plain_text") or "")
-        stripped = re.sub(r"^@S+s+", "", processed.lstrip())
+        stripped = re.sub(r"^@\S+\s+", "", processed.lstrip())
         if message.get("is_notify") or message.get("is_command") or re.fullmatch(COMMAND_PATTERN, processed) or re.fullmatch(COMMAND_PATTERN, stripped):
             return
         task = asyncio.create_task(self._auto_link_worker(message, settings, info, user_id, account_id))
