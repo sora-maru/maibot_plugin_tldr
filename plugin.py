@@ -178,7 +178,7 @@ class TldrPlugin(MaiBotPlugin):
         if account_id and user_id == account_id:
             return
         processed = str(message.get("processed_plain_text") or "")
-        stripped = re.sub(r"^@S+s+", "", processed)
+        stripped = re.sub(r"^@S+s+", "", processed.lstrip())
         if message.get("is_notify") or message.get("is_command") or re.fullmatch(COMMAND_PATTERN, processed) or re.fullmatch(COMMAND_PATTERN, stripped):
             return
         task = asyncio.create_task(self._auto_link_worker(message, settings, info, user_id, account_id))
@@ -205,9 +205,13 @@ class TldrPlugin(MaiBotPlugin):
                     scope=str(message.get("scope") or ""),
                 )
                 if isinstance(opened, dict):
-                    stream_id = str(opened.get("stream_id") or opened.get("session_id") or "")
-            key=(stream_id,str(message.get("message_id") or ""))
-            if not stream_id or not self._auto_seen.remember_once(key, True, ttl_seconds=300): return
+                    stream = opened.get("stream") if isinstance(opened.get("stream"), dict) else opened
+                    stream_id = str(stream.get("stream_id") or stream.get("session_id") or "")
+            if not stream_id:
+                return
+            msg_id = str(message.get("message_id") or "")
+            if msg_id and not self._auto_seen.remember_once((stream_id, msg_id), True, ttl_seconds=300):
+                return
             await self._send_summary(await self._run(target, stream_id), stream_id)
         except TldrError as err:
             self.ctx.logger.info("auto link skipped: %s",err.log_fields())

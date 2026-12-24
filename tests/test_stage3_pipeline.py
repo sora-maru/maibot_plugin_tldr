@@ -12,6 +12,7 @@ from maibot_sdk.context import PluginContext
 from config import TldrConfig
 from plugin import HELP_TEXT, create_plugin
 from tldr_core.errors import SourceUnavailable
+from tldr_core.auto_link import extract_auto_link_target
 from tldr_core.models import ExtractedContent, SourceType, SummaryResult
 
 
@@ -215,3 +216,41 @@ def test_real_plugin_context_chat_rpc_end_to_end():
         assert {"message.get_recent", "message.build_readable", "llm.generate", "render.html2png", "send.hybrid"} <= set(capabilities)
 
     run(exercise())
+
+
+def test_auto_link_guards_nested_session_and_empty_message_id():
+    async def exercise():
+        plugin, ctx, send_text, *_ = setup_plugin(card=False)
+        plugin._run = AsyncMock(return_value=summary())
+        plugin._send_summary = AsyncMock(return_value=(True, "ok"))
+        assert await plugin.handle_tldr(stream_id="s", matched_groups={"target": "https://example.com"}, group_id="g1", text="省流 一下") == (False, "", 0)
+        allowed = await plugin.handle_tldr(stream_id="s", matched_groups={"target": "https://example.com"}, group_id="g1", text="@机器人 省流 https://example.com", is_at=True)
+        assert allowed[0]
+        ctx.chat = SimpleNamespace(open_session=AsyncMock(return_value={"success": True, "stream": {"session_id": "opened-s"}}))
+        await plugin.tldr_auto_link({"message_id": "", "processed_plain_text": "https://example.com", "group_info": {"group_id": "g1"}})
+        await asyncio.sleep(0)
+        await plugin.tldr_auto_link({"message_id": "", "processed_plain_text": "https://example.com/2", "group_info": {"group_id": "g1"}})
+        await asyncio.sleep(0)
+        assert ctx.chat.open_session.await_count == 2
+        await plugin.on_unload()
+
+    run(exercise())
+
+
+def test_auto_link_self_skip_and_at_command_skip():
+    async def exercise():
+        plugin, _, *_ = setup_plugin(card=False)
+        plugin._run = AsyncMock(return_value=summary())
+        plugin._send_summary = AsyncMock(return_value=(True, "ok"))
+        await plugin.tldr_auto_link({"message_id": "m1", "account_id": "bot", "user_id": "bot", "processed_plain_text": "https://example.com"})
+        await plugin.tldr_auto_link({"message_id": "m2", "processed_plain_text": "@机器人 省流 https://example.com"})
+        await asyncio.sleep(0)
+        plugin._run.assert_not_awaited()
+        await plugin.on_unload()
+
+    run(exercise())
+
+
+def test_auto_link_card_json_and_later_url():
+    assert extract_auto_link_target({"raw_message": {"type": "json", "data": '{"qqdocurl":"https://b23.tv/mini"}'}}) == "https://b23.tv/mini"
+    assert extract_auto_link_target({"processed_plain_text": "cover https://cdn.example/a.jpg then https://b23.tv/video"}) == "https://b23.tv/video"
