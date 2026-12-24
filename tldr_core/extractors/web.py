@@ -1,4 +1,5 @@
 from typing import TYPE_CHECKING, Any
+import re
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 from bs4 import BeautifulSoup
 
@@ -26,17 +27,31 @@ class WebExtractor(BaseExtractor):
                  if not (k.lower().startswith(("utm_", "fbclid", "gclid", "mc_")))]
         return urlunsplit((p.scheme.lower(), p.netloc.lower(), p.path or "/", urlencode(query), ""))
 
+    @staticmethod
+    def _decode_body(body: bytes, content_type: str) -> str:
+        charset_match = re.search(r"(?:^|;)\s*charset\s*=\s*['\"]?([^;\s'\"]+)", content_type, re.I)
+        charset = charset_match.group(1) if charset_match else None
+        if not charset:
+            head = body[:4096].decode("ascii", "ignore")
+            meta_match = re.search(r"<meta[^>]+charset\s*=\s*['\"]?([^\"'\s/>]+)", head, re.I)
+            charset = meta_match.group(1) if meta_match else "utf-8"
+        try:
+            return body.decode(charset, "replace")
+        except (LookupError, UnicodeError):
+            return body.decode("utf-8", "replace")
+
     async def extract(self, ctx: "PluginContext", request: ExtractionRequest) -> ExtractedContent:
         response = await self.http.fetch(request.target)
         if not isinstance(response, dict): raise SourceUnavailable(source_type="web", stage="fetch")
         status = int(response.get("status", 200))
         if status in (401, 403): raise PermissionDenied(source_type="web", stage="fetch", status_code=status)
         if status >= 400: raise SourceUnavailable(source_type="web", stage="fetch", status_code=status)
-        content_type = str(response.get("content_type", response.get("headers", {}).get("Content-Type", ""))).lower()
+        response_headers = response.get("headers", {})
+        content_type = str(response.get("content_type") or next((value for key, value in response_headers.items() if str(key).lower() == "content-type"), "")).lower()
         body = response.get("body", b"")
         if isinstance(body, bytes):
             if "html" not in content_type and "text/plain" not in content_type: raise UnsupportedSource(source_type="web", stage="content", status_code=status)
-            body = body.decode("utf-8", "replace")
+            body = self._decode_body(body, content_type)
         final_url = str(response.get("url") or request.target)
         if "text/plain" in content_type:
             lines = [line.strip() for line in str(body).splitlines() if line.strip()]

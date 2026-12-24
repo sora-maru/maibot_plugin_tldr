@@ -56,12 +56,32 @@ async def resolve_public(host: str, port: int) -> list[str]:
 
 
 def _decompress_limited(raw: bytes, encoding: str, maximum: int) -> bytes:
+    encoding = encoding.strip().lower().split(";", 1)[0]
+    if not encoding or encoding == "identity":
+        return raw
     if encoding == "gzip":
         decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
     elif encoding == "deflate":
         decompressor = zlib.decompressobj(zlib.MAX_WBITS)
+    elif encoding == "br":
+        try:
+            import brotli
+        except ImportError as exc:
+            raise SourceUnavailable(source_type="web", stage="decompress") from exc
+        decompressor = brotli.Decompressor()
+        output = bytearray()
+        try:
+            for offset in range(0, len(raw), 65536):
+                output.extend(decompressor.process(raw[offset:offset + 65536]))
+                if len(output) > maximum:
+                    raise SourceUnavailable(source_type="web", stage="decompress")
+        except SourceUnavailable:
+            raise
+        except Exception as exc:
+            raise SourceUnavailable(source_type="web", stage="decompress") from exc
+        return bytes(output)
     else:
-        return raw
+        raise SourceUnavailable(source_type="web", stage="decompress")
     output = bytearray()
     for offset in range(0, len(raw), 65536):
         output.extend(decompressor.decompress(raw[offset:offset + 65536], maximum - len(output) + 1))
@@ -159,8 +179,11 @@ class SafeHttpClient:
         self_outer = self
         timeout = aiohttp.ClientTimeout(total=15, connect=5, sock_read=10)
         connector = aiohttp.TCPConnector(resolver=Resolver(), use_dns_cache=False)
+        request_headers = dict(headers or {})
+        if not any(key.lower() == "accept-encoding" for key in request_headers):
+            request_headers["Accept-Encoding"] = "gzip, deflate"
         async with aiohttp.ClientSession(timeout=timeout, connector=connector, auto_decompress=False) as session:
-            async with session.get(url, headers=headers, allow_redirects=False) as response:
+            async with session.get(url, headers=request_headers, allow_redirects=False) as response:
                 body = await response.content.read(self.max_response_bytes + 1)
                 if len(body) > self.max_response_bytes:
                     raise SourceUnavailable(source_type="web", stage="body", status_code=response.status)

@@ -107,9 +107,8 @@ def check_contract(host: Path, root: Path) -> dict:
             sys.modules.pop(name)
     assert meta.module_name not in sys.modules and sys.path == before
     return {"matrix": matrix, "errors": 0, "warnings": 0, "components": len(components), "capabilities": len(manifest["capabilities"]),
-            "webui": "閫氳繃", "registration": "閫氳繃", "isolated_import": "閫氳繃",
+            "webui": "通过", "registration": "通过", "isolated_import": "通过",
             "boundary": "original host source modules and registration methods"}
-
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="check plugin against original Host source")

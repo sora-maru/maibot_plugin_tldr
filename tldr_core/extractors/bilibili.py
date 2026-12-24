@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from typing import TYPE_CHECKING, Any
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
 
 from ..errors import InsufficientContent, PermissionDenied, RateLimited, SourceUnavailable, UnsupportedSource
 from ..http_safe import SafeHttpClient
@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 class BilibiliExtractor(BaseExtractor):
     source_type = SourceType.BILIBILI
     supported_hosts = {"bilibili.com", "b23.tv", "bili2233.cn"}
+    _headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36", "Referer": "https://www.bilibili.com/"}
 
     def __init__(self, http_client: SafeHttpClient | None = None) -> None:
         self.http = http_client or SafeHttpClient()
@@ -46,7 +47,7 @@ class BilibiliExtractor(BaseExtractor):
             return {}
 
     async def _api(self, url: str) -> dict[str, Any]:
-        response = await self.http.fetch(url, headers={"User-Agent": "MaiBot TLDR/1.0", "Accept": "application/json"})
+        response = await self.http.fetch(url, headers={**self._headers, "Accept": "application/json"})
         if int(response.get("status", 200)) == 429:
             raise RateLimited(source_type="bilibili", stage="api", status_code=429)
         data = self._json(response)
@@ -64,7 +65,10 @@ class BilibiliExtractor(BaseExtractor):
     async def extract(self, ctx: "PluginContext", request: ExtractionRequest) -> ExtractedContent:
         video_id, page, canonical = self.normalize(request.target)
         if video_id == "short":
-            response = await self.http.fetch(request.target, headers={"User-Agent": "MaiBot TLDR/1.0"})
+            short = urlsplit(request.target)
+            query = urlencode({"p": parse_qs(short.query).get("p", ["1"])[0]}) if "p" in parse_qs(short.query) else ""
+            short_url = urlunsplit((short.scheme, short.netloc, short.path or "/", query, ""))
+            response = await self.http.fetch(short_url, headers=self._headers)
             final_url = str(response.get("url", ""))
             parsed = urlsplit(final_url)
             if (parsed.hostname or "").lower().rstrip(".") not in {"bilibili.com", "www.bilibili.com", "m.bilibili.com"} or not parsed.path.startswith("/video/"):
@@ -88,7 +92,7 @@ class BilibiliExtractor(BaseExtractor):
             subtitle_url = str(chosen["subtitle_url"])
             if subtitle_url.startswith("//"):
                 subtitle_url = "https:" + subtitle_url
-            subtitle_data = self._json(await self.http.fetch(subtitle_url, headers={"User-Agent": "MaiBot TLDR/1.0"}))
+            subtitle_data = self._json(await self.http.fetch(subtitle_url, headers=self._headers))
             body = subtitle_data.get("body") or []
             text = "\n".join(f"[{float(item.get('from', 0)):05.1f}s] {item.get('content', '')}" for item in body if isinstance(item, dict))
         partial = False

@@ -4,6 +4,7 @@ import asyncio
 import gzip
 import time
 import zlib
+
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -24,7 +25,7 @@ from tldr_core.extractors import (
     GitHubExtractor,
     WebExtractor,
 )
-from tldr_core.http_safe import SafeHttpClient, resolve_public, validate_public_url
+from tldr_core.http_safe import SafeHttpClient, _decompress_limited, resolve_public, validate_public_url
 from tldr_core.models import SourceType
 from tldr_core.router import route_target
 
@@ -91,6 +92,14 @@ def test_safe_http_limits_body_and_streams_gzip():
     with pytest.raises(SourceUnavailable):
         run(SafeHttpClient(lambda url: response(compressed, headers={"Content-Encoding": "gzip"}), max_decompressed_bytes=20).fetch("https://example.com"))
 
+def test_safe_http_brotli_and_unknown_encoding_are_safe():
+    payload = b"brotli payload" * 20
+    pytest.importorskip("brotli")
+    import brotli
+    assert _decompress_limited(brotli.compress(payload), "br", len(payload) + 1) == payload
+    with pytest.raises(SourceUnavailable):
+        _decompress_limited(payload, "compress", 1000)
+
 
 def test_bilibili_subtitle_and_partition_normalization():
     requests = []
@@ -132,6 +141,26 @@ def test_bilibili_short_fallback_and_failures():
     with pytest.raises(InsufficientContent):
         run(BilibiliExtractor(SafeHttpClient(empty_fetcher)).extract(None, ExtractionRequest("av9")))
 
+def test_bilibili_requests_use_browser_headers():
+    requests = []
+
+    async def fetcher(url, **kwargs):
+        requests.append((url, kwargs.get("headers", {})))
+        if "b23.tv" in url:
+            return response(status=302, headers={"Location": "https://www.bilibili.com/video/BV1AbCd?p=2"})
+        if "view?" in url:
+            return response(json={"code": 0, "data": {"aid": 9, "title": "title", "desc": "long description content", "pages": [{"cid": 1}, {"cid": 2}]}})
+        if "player/v2" in url:
+            return response(json={"code": 0, "data": {"subtitle": {"subtitles": []}}})
+        if "reply/main" in url:
+            return response(json={"code": 0, "data": {"replies": []}})
+        raise AssertionError(url)
+
+    content = run(BilibiliExtractor(SafeHttpClient(fetcher)).extract(None, ExtractionRequest("https://b23.tv/abc?p=2&from=share")))
+    assert content.source_key == "BV1AbCd:p2:cid2"
+    assert all(headers["Referer"] == "https://www.bilibili.com/" for _, headers in requests)
+    assert all(headers["User-Agent"].startswith("Mozilla/5.0") for _, headers in requests)
+
 
 def test_web_noise_query_and_content_type():
     html = "<html><head><title>文章标题</title></head><body><nav>菜单</nav><main><h1>文章标题</h1><p>这是正文第一段，包含足够的公开内容。</p><p>这是正文第二段，用于确认抽取和去噪行为。</p></main><script>bad</script></body></html>".encode()
@@ -144,6 +173,11 @@ def test_web_noise_query_and_content_type():
         run(WebExtractor(SafeHttpClient(lambda url, **kwargs: response("<title>标题</title>".encode()))).extract(None, ExtractionRequest("https://example.com")))
     with pytest.raises(UnsupportedSource):
         run(WebExtractor(SafeHttpClient(lambda url, **kwargs: response(b"\x00\x01", content_type="application/pdf"))).extract(None, ExtractionRequest("https://example.com/a.pdf")))
+
+def test_web_charset_from_content_type():
+    html = "<html><head><title>标题</title></head><body><main><p>这是足够长的正文内容，用于验证网页编码检测能够正确解码。</p><p>第二段正文。</p></main></body></html>".encode("gbk")
+    result = run(WebExtractor(SafeHttpClient(lambda url, **kwargs: response(html, content_type="text/html; charset=gbk"))).extract(None, ExtractionRequest("https://example.com/gbk")))
+    assert "这是足够长的正文内容" in result.text
 
 
 def test_github_sections_release_and_errors():
