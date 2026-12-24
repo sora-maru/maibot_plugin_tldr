@@ -1,0 +1,40 @@
+{
+  "manifest_version": 2,
+  "id": "local.maibot_plugin_tldr",
+  "version": "0.1.0",
+  "name": "MaiBot 长内容省流助手",
+  "description": "面向哔哩哔哩视频、网页与 GitHub 仓库、群聊历史的省流助手；当前为开发骨架。",
+  "author": {
+    "name": "本地项目维护者",
+    "url": "http://localhost/local.maibot_plugin_tldr"
+  },
+  "license": "UNLICENSED",
+  "urls": {
+    "repository": "http://localhost/local.maibot_plugin_tldr"
+  },
+  "host_application": {
+    "min_version": "1.4.8",
+    "max_version": "1.5.99"
+  },
+  "sdk": {
+    "min_version": "2.23.0",
+    "max_version": "2.24.99"
+  },
+  "plugin_type": "tool",
+  "dependencies": [],
+  "capabilities": [
+    "send.text",
+    "send.hybrid",
+    "render.html2png",
+    "llm.generate",
+    "message.get_recent",
+    "message.get_by_time_in_chat",
+    "message.build_readable"
+  ],
+  "i18n": {
+    "default_locale": "zh-CN",
+    "supported_locales": [
+      "zh-CN"
+    ]
+  }
+}
