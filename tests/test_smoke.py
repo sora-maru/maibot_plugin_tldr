@@ -81,6 +81,7 @@ def test_manifest_and_sdk_components():
     assert set(manifest["capabilities"]) == {
         "send.text", "send.hybrid", "render.html2png", "llm.generate",
         "message.get_recent", "message.get_by_time_in_chat", "message.build_readable",
+        "chat.open_session",
     }
     plugin = create_plugin()
     assert isinstance(plugin, MaiBotPlugin)
@@ -110,7 +111,7 @@ def test_import_with_runner_package_layout(monkeypatch):
         spec.loader.exec_module(module)
         plugin = module.create_plugin()
         assert plugin.config_model.__module__ == f"{module_name}.config"
-        assert len(plugin.get_components()) == 2
+        assert len(plugin.get_components()) == 3
     finally:
         for name in tuple(sys.modules):
             if name.startswith(f"{module_name}."):

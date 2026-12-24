@@ -54,8 +54,8 @@ class TldrPlugin(MaiBotPlugin):
         super().__init__()
         self.cache: MemoryCache[SummaryResult] = MemoryCache()
         self.pipeline: TldrPipeline | None = None
-        self._auto_tasks = set()
-        self._auto_seen = set()
+        self._auto_tasks: set[asyncio.Task[Any]] = set()
+        self._auto_seen: MemoryCache[bool] = MemoryCache(max_entries=512)
 
     def _get_pipeline(self) -> TldrPipeline:
         settings = cast(TldrConfig, self.config)
@@ -71,6 +71,13 @@ class TldrPlugin(MaiBotPlugin):
         self.ctx.logger.info("省流助手已加载")
 
     async def on_unload(self) -> None:
+        for task in tuple(self._auto_tasks):
+            if not task.done():
+                task.cancel()
+        if self._auto_tasks:
+            await asyncio.gather(*self._auto_tasks, return_exceptions=True)
+        self._auto_tasks.clear()
+        self._auto_seen.clear()
         if self.pipeline is not None:
             self.pipeline.cancel()
         self.cache.clear()
@@ -132,6 +139,18 @@ class TldrPlugin(MaiBotPlugin):
         settings = cast(TldrConfig, self.config)
         if not settings.plugin.enabled or not settings.trigger.command_enabled or not stream_id:
             return False, "", 0
+        group_id = str(kwargs.get("group_id") or "")
+        raw_text = str(kwargs.get("text") or "")
+        if group_id and not raw_text.lstrip().startswith("/"):
+            message = kwargs.get("message") if isinstance(kwargs.get("message"), dict) else {}
+            raw_message = message.get("raw_message", kwargs.get("raw_message", ""))
+            mentioned = bool(message.get("is_at") or message.get("is_mentioned") or kwargs.get("is_at") or kwargs.get("is_mentioned") or raw_text.lstrip().startswith("@"))
+            if isinstance(raw_message, str):
+                mentioned = mentioned or "type='at'" in raw_message or 'type="at"' in raw_message or "AtComponent" in raw_message
+            elif isinstance(raw_message, (list, tuple)):
+                mentioned = mentioned or any(isinstance(item, dict) and item.get("type") == "at" for item in raw_message)
+            if not mentioned:
+                return False, "", 0
         target = ((matched_groups or {}).get("target") or "").strip()
         if not target:
             sent = await self.ctx.send.text(HELP_TEXT, stream_id)
@@ -149,21 +168,47 @@ class TldrPlugin(MaiBotPlugin):
 
     @HookHandler("chat.receive.after_process", name="tldr_auto_link", mode=HookMode.OBSERVE)
     async def tldr_auto_link(self, message=None, **kwargs):
-        settings=cast(TldrConfig,self.config)
-        if not settings.plugin.enabled or not settings.trigger.auto_link_enabled or not isinstance(message,dict): return
-        target=extract_auto_link_target(message)
-        if not target or message.get("is_notify") or message.get("is_command") or re.fullmatch(COMMAND_PATTERN,str(message.get("processed_plain_text") or "")): return
+        settings = cast(TldrConfig, self.config)
+        if not settings.plugin.enabled or not settings.trigger.auto_link_enabled or not isinstance(message, dict):
+            return
+        info = message.get("message_info") or {}
+        user_info = message.get("user_info") or (info.get("user_info") if isinstance(info, dict) else {}) or {}
+        user_id = str(user_info.get("user_id") or message.get("user_id") or "") if isinstance(user_info, dict) else ""
+        account_id = str(message.get("account_id") or "")
+        if account_id and user_id == account_id:
+            return
+        processed = str(message.get("processed_plain_text") or "")
+        stripped = re.sub(r"^@S+s+", "", processed)
+        if message.get("is_notify") or message.get("is_command") or re.fullmatch(COMMAND_PATTERN, processed) or re.fullmatch(COMMAND_PATTERN, stripped):
+            return
+        task = asyncio.create_task(self._auto_link_worker(message, settings, info, user_id, account_id))
+        self._auto_tasks.add(task)
+        task.add_done_callback(self._auto_tasks.discard)
+
+    async def _auto_link_worker(self, message, settings, info, user_id, account_id):
+        target = extract_auto_link_target(message)
+        if not target:
+            return
         try:
-            route=route_target(target,settings.sources)
+            route = route_target(target, settings.sources)
             if route.source_type is SourceType.CHAT: return
             if route.source_type is SourceType.BILIBILI and not settings.trigger.auto_link_bilibili: return
             if route.source_type is SourceType.GITHUB and not settings.trigger.auto_link_github: return
             if route.source_type is SourceType.WEB and not settings.trigger.auto_link_web: return
+            group_info = message.get("group_info") or (info.get("group_info") if isinstance(info, dict) else {}) or {}
+            group_id = str(group_info.get("group_id") or message.get("group_id") or "") if isinstance(group_info, dict) else ""
             stream_id=str(message.get("session_id") or message.get("stream_id") or "")
+            if not stream_id and hasattr(self.ctx, "chat") and hasattr(self.ctx.chat, "open_session"):
+                opened = await self.ctx.chat.open_session(
+                    str(message.get("platform") or "qq"), "group" if group_id else "private",
+                    user_id=user_id, group_id=group_id, account_id=account_id,
+                    scope=str(message.get("scope") or ""),
+                )
+                if isinstance(opened, dict):
+                    stream_id = str(opened.get("stream_id") or opened.get("session_id") or "")
             key=(stream_id,str(message.get("message_id") or ""))
-            if not stream_id or key in self._auto_seen: return
-            self._auto_seen.add(key)
-            await self._send_summary(await self._run(target,stream_id),stream_id)
+            if not stream_id or not self._auto_seen.remember_once(key, True, ttl_seconds=300): return
+            await self._send_summary(await self._run(target, stream_id), stream_id)
         except TldrError as err:
             self.ctx.logger.info("auto link skipped: %s",err.log_fields())
         except Exception as err:

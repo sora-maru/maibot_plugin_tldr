@@ -26,6 +26,12 @@ def _clean(value: str) -> str | None:
 
 
 def _scan_card(value: Any, key: str = "") -> str | None:
+    if isinstance(value, str):
+        for candidate in _json_candidates(value):
+            found = _scan_card(candidate, key)
+            if found:
+                return found
+        return None
     if isinstance(value, dict):
         for candidate in ("qqdocurl", "jumpUrl", "pcJumpUrl", "url"):
             if candidate in value and candidate not in _SKIP_KEYS:
@@ -76,8 +82,7 @@ def extract_auto_link_target(message: dict[str, Any]) -> str | None:
             found = _scan_card(candidate)
             if found:
                 return found
-        match = _URL_RE.search(text)
-        if match:
+        for match in _URL_RE.finditer(text):
             found = _clean(match.group(0))
             if found:
                 return found
