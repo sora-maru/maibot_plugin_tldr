@@ -148,6 +148,8 @@ def test_bilibili_requests_use_browser_headers():
         requests.append((url, kwargs.get("headers", {})))
         if "b23.tv" in url:
             return response(status=302, headers={"Location": "https://www.bilibili.com/video/BV1AbCd?p=2"})
+        if "www.bilibili.com/video" in url:
+            return response(status=200)
         if "view?" in url:
             return response(json={"code": 0, "data": {"aid": 9, "title": "title", "desc": "long description content", "pages": [{"cid": 1}, {"cid": 2}]}})
         if "player/v2" in url:
@@ -175,9 +177,10 @@ def test_web_noise_query_and_content_type():
         run(WebExtractor(SafeHttpClient(lambda url, **kwargs: response(b"\x00\x01", content_type="application/pdf"))).extract(None, ExtractionRequest("https://example.com/a.pdf")))
 
 def test_web_charset_from_content_type():
-    html = "<html><head><title>标题</title></head><body><main><p>这是足够长的正文内容，用于验证网页编码检测能够正确解码。</p><p>第二段正文。</p></main></body></html>".encode("gbk")
+    text = "\u8fd9\u662f\u8db3\u591f\u957f\u7684\u6b63\u6587\u5185\u5bb9\uff0c\u7528\u4e8e\u9a8c\u8bc1\u7f51\u9875\u7f16\u7801\u68c0\u6d4b\u80fd\u591f\u6b63\u786e\u89e3\u7801\u3002"
+    html = f"<html><head><title>\u6807\u9898</title></head><body><main><p>{text}</p><p>{text}</p></main></body></html>".encode("gbk")
     result = run(WebExtractor(SafeHttpClient(lambda url, **kwargs: response(html, content_type="text/html; charset=gbk"))).extract(None, ExtractionRequest("https://example.com/gbk")))
-    assert "这是足够长的正文内容" in result.text
+    assert "\u8fd9\u662f\u8db3\u591f\u957f\u7684\u6b63\u6587\u5185\u5bb9" in result.text
 
 
 def test_github_sections_release_and_errors():
