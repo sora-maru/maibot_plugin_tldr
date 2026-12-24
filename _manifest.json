@@ -3,7 +3,7 @@
   "id": "local.maibot_plugin_tldr",
   "version": "0.1.0",
   "name": "MaiBot 长内容省流助手",
-  "description": "面向哔哩哔哩视频、网页与 GitHub 仓库、群聊历史的省流助手；当前为开发骨架。",
+  "description": "面向哔哩哔哩视频、网页与 GitHub 仓库、群聊历史的长内容省流助手。",
   "author": {
     "name": "本地项目维护者",
     "url": "http://localhost/local.maibot_plugin_tldr"

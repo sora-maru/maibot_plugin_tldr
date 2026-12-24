@@ -12,8 +12,9 @@ from maibot_sdk import CONFIG_RELOAD_SCOPE_SELF, MaiBotPlugin
 from pydantic import ValidationError
 
 from config import TldrConfig
-from plugin import SCAFFOLD_NOTICE, create_plugin
+from plugin import HELP_TEXT, create_plugin
 from tldr_core import ExtractedContent, SourceType, SummaryResult
+from tldr_core.errors import TldrError
 from tldr_core.cache import MemoryCache
 from tldr_core.extractors import (
     BaseExtractor,
@@ -123,14 +124,14 @@ def test_lifecycle_and_placeholders():
         plugin._set_context(ctx)
         plugin.set_plugin_config({})
         await plugin.on_load()
-        success, reply, priority = await plugin.handle_tldr(stream_id="demo", matched_groups={"target": "chat"})
-        assert (success, reply, priority) == (True, SCAFFOLD_NOTICE, 2)
-        send_text.assert_awaited_once_with(SCAFFOLD_NOTICE, "demo")
+        success, reply, priority = await plugin.handle_tldr(stream_id="demo", matched_groups={})
+        assert (success, reply, priority) == (True, HELP_TEXT, 2)
+        send_text.assert_awaited_once_with(HELP_TEXT, "demo")
         assert (await plugin.summarize_content("chat"))["success"] is False
         updated = plugin.get_default_config()
         updated["trigger"].update(tool_enabled=True, command_enabled=False)
         plugin.set_plugin_config(updated)
-        assert await plugin.summarize_content("chat") == {"success": False, "message": SCAFFOLD_NOTICE}
+        assert (await plugin.summarize_content("chat"))["success"] is False
         assert await plugin.handle_tldr(stream_id="demo") == (False, "", 0)
         send_text.assert_awaited_once()
         cached = SummaryResult(source_type=SourceType.WEB, title="标记", overview="测试")
@@ -160,9 +161,10 @@ def test_models_and_extractor_placeholders():
     assert {extractor.source_type for extractor in extractors} == set(SourceType)
     for extractor in extractors:
         assert isinstance(extractor, BaseExtractor)
-        with pytest.raises(ExtractorNotReady):
+        with pytest.raises((TldrError, ExtractorNotReady)):
             asyncio.run(extractor.extract(None, ExtractionRequest(target="示例")))
-    with pytest.raises(NotImplementedError):
+    from tldr_core.errors import ModelFailed
+    with pytest.raises(ModelFailed):
         asyncio.run(Summarizer().summarize(None, content))
 
 

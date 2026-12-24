@@ -1,4 +1,6 @@
-from typing import cast
+from __future__ import annotations
+
+from typing import Any, cast
 
 from maibot_sdk import CONFIG_RELOAD_SCOPE_SELF, Command, MaiBotPlugin, Tool
 from maibot_sdk.types import ToolParameterInfo, ToolParamType
@@ -6,16 +8,35 @@ from maibot_sdk.types import ToolParameterInfo, ToolParamType
 if __package__:
     from .config import TldrConfig
     from .tldr_core.cache import MemoryCache
+    from .tldr_core.errors import RateLimited, TldrError
     from .tldr_core.models import SummaryResult
+    from .tldr_core.pipeline import TldrPipeline
 else:
     from config import TldrConfig
     from tldr_core.cache import MemoryCache
+    from tldr_core.errors import RateLimited, TldrError
     from tldr_core.models import SummaryResult
+    from tldr_core.pipeline import TldrPipeline
 
 
 COMMAND_PATTERN = r"^\s*/tldr(?:[^\S\r\n]+(?P<target>\S[^\r\n]*))?\s*$"
-SCAFFOLD_NOTICE = "省流助手目前只有开发骨架，尚未接入内容读取与摘要生成。"
-HELP_TEXT = "计划用法：/tldr 链接或视频编号；/tldr chat 归纳当前群聊。"
+HELP_TEXT = "用法：/tldr 链接、BV/AV 编号，或 /tldr chat 归纳当前授权群聊。"
+
+
+def format_summary(summary: SummaryResult) -> str:
+    lines = [summary.title, summary.overview]
+    lines.extend(f"- {point}" for point in summary.key_points)
+    if summary.action_items:
+        lines.append("行动项：")
+        lines.extend(f"- {item}" for item in summary.action_items)
+    if summary.open_questions:
+        lines.append("待确认：")
+        lines.extend(f"- {question}" for question in summary.open_questions)
+    if summary.coverage_note:
+        lines.append(f"覆盖说明：{summary.coverage_note}")
+    if summary.source_url:
+        lines.append(f"来源：{summary.source_url}")
+    return "\n".join(lines)
 
 
 class TldrPlugin(MaiBotPlugin):
@@ -24,45 +45,115 @@ class TldrPlugin(MaiBotPlugin):
     def __init__(self) -> None:
         super().__init__()
         self.cache: MemoryCache[SummaryResult] = MemoryCache()
+        self.pipeline: TldrPipeline | None = None
+
+    def _get_pipeline(self) -> TldrPipeline:
+        settings = cast(TldrConfig, self.config)
+        if self.pipeline is None:
+            self.pipeline = TldrPipeline(settings)
+        elif self.pipeline.settings is not settings:
+            self.pipeline.update_settings(settings)
+        self.cache = self.pipeline.cache
+        return self.pipeline
 
     async def on_load(self) -> None:
-        self.ctx.logger.info("省流助手骨架已加载，内容读取与摘要生成尚未启用")
+        self._get_pipeline()
+        self.ctx.logger.info("省流助手已加载")
 
     async def on_unload(self) -> None:
+        if self.pipeline is not None:
+            self.pipeline.cancel()
         self.cache.clear()
 
     async def on_config_update(self, scope: str, config_data: dict[str, object], version: str) -> None:
         if scope == CONFIG_RELOAD_SCOPE_SELF:
+            pipeline = self._get_pipeline()
+            pipeline.config_generation += 1
+            pipeline.clear()
             self.cache.clear()
             self.ctx.logger.info("省流助手配置已更新：版本 %s", version)
 
-    @Command("tldr", description="长内容省流助手（开发骨架）", pattern=COMMAND_PATTERN)
+    async def _run(self, target: str, stream_id: str) -> SummaryResult:
+        return await self._get_pipeline().process(self.ctx, target, stream_id)
+
+    async def _send_summary(self, summary: SummaryResult, stream_id: str) -> tuple[bool, str]:
+        settings = cast(TldrConfig, self.config)
+        text = format_summary(summary)
+        if not settings.card.enabled:
+            sent = await self.ctx.send.text(text, stream_id)
+            return bool(sent), text if sent else ""
+        try:
+            image = await self._renderer.render_png(
+                self.ctx, summary, width=settings.card.width,
+                dark=settings.card.theme == "沉静深色", show_source=settings.card.show_source,
+            )
+        except Exception as exc:
+            self.ctx.logger.warning("省流卡片渲染失败：%s", type(exc).__name__)
+            image = None
+        if image:
+            segments: list[dict[str, str]] = [{"type": "image", "content": image}]
+            if settings.card.show_source and summary.source_url:
+                segments.append({"type": "text", "content": f"来源：{summary.source_url}"})
+            try:
+                result = await self.ctx.send.hybrid(segments, stream_id, return_details=True)
+            except Exception as exc:
+                self.ctx.logger.warning("省流卡片投递状态不明：%s", type(exc).__name__)
+                return False, ""
+            delivered = result is True or (isinstance(result, dict) and result.get("sent") is True)
+            if delivered:
+                return True, text
+        sent = await self.ctx.send.text(text, stream_id)
+        return bool(sent), text if sent else ""
+
+    @property
+    def _renderer(self):
+        if not hasattr(self, "__renderer"):
+            if __package__:
+                from .tldr_core.renderer import CardRenderer
+            else:
+                from tldr_core.renderer import CardRenderer
+            self.__renderer = CardRenderer()
+        return self.__renderer
+
+    @Command("tldr", description="长内容省流助手", pattern=COMMAND_PATTERN)
     async def handle_tldr(
         self, stream_id: str = "", matched_groups: dict[str, str | None] | None = None, **kwargs: object
     ) -> tuple[bool, str, int]:
         settings = cast(TldrConfig, self.config)
         if not settings.plugin.enabled or not settings.trigger.command_enabled or not stream_id:
             return False, "", 0
-        target = (matched_groups or {}).get("target")
-        text = SCAFFOLD_NOTICE if target else f"{SCAFFOLD_NOTICE}\n{HELP_TEXT}"
-        sent = await self.ctx.send.text(text, stream_id)
-        return bool(sent), text if sent else "", 2 if sent else 0
+        target = ((matched_groups or {}).get("target") or "").strip()
+        if not target:
+            sent = await self.ctx.send.text(HELP_TEXT, stream_id)
+            return bool(sent), HELP_TEXT if sent else "", 2 if sent else 0
+        try:
+            summary = await self._run(target, stream_id)
+            sent, reply = await self._send_summary(summary, stream_id)
+            return (True, reply, 2) if sent else (False, "", 0)
+        except RateLimited:
+            return False, "", 0
+        except TldrError as err:
+            self.ctx.logger.warning("省流请求失败：%s", err.log_fields())
+            sent = await self.ctx.send.text(err.user_message, stream_id)
+            return bool(sent), err.user_message if sent else "", 2 if sent else 0
 
     @Tool(
         "summarize_content",
-        description="开发骨架：尚不能读取或摘要链接及聊天记录。",
-        parameters=[
-            ToolParameterInfo(
-                name="target", param_type=ToolParamType.STRING,
-                description="计划支持公开链接、视频编号或当前群聊。", required=True,
-            ),
-        ],
+        description="归纳公开链接、视频编号或当前授权群聊。",
+        parameters=[ToolParameterInfo(name="target", param_type=ToolParamType.STRING, description="公开链接、视频编号或 chat。", required=True)],
     )
     async def summarize_content(self, target: str, **kwargs: object) -> dict[str, object]:
         settings = cast(TldrConfig, self.config)
         if not settings.plugin.enabled or not settings.trigger.tool_enabled:
-            return {"success": False, "message": "省流模型工具未启用。"}
-        return {"success": False, "message": SCAFFOLD_NOTICE}
+            return {"success": False, "code": "PERMISSION_DENIED", "message": "省流模型工具未启用。"}
+        stream_id = str(kwargs.get("stream_id") or kwargs.get("chat_id") or "")
+        try:
+            summary = await self._run(target, stream_id)
+            return {"success": True, "message": format_summary(summary), "summary": summary.model_dump(mode="json")}
+        except RateLimited:
+            return {"success": False, "status": "cooldown", "message": "相同目标请求过于频繁，请稍后再试。"}
+        except TldrError as err:
+            return {"success": False, "code": err.code.value, "message": err.user_message}
 
 
 def create_plugin() -> TldrPlugin:

@@ -1,0 +1,217 @@
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+import pytest
+
+from maibot_sdk import CONFIG_RELOAD_SCOPE_SELF
+from maibot_sdk.context import PluginContext
+
+from config import TldrConfig
+from plugin import HELP_TEXT, create_plugin
+from tldr_core.errors import SourceUnavailable
+from tldr_core.models import ExtractedContent, SourceType, SummaryResult
+
+
+def run(value):
+    return asyncio.run(value)
+
+
+def summary():
+    return SummaryResult(source_type=SourceType.WEB, title="标题", overview="概览", key_points=["要点"], source_url="https://example.com")
+
+
+def setup_plugin(*, card=True, tool=True):
+    plugin = create_plugin()
+    send_text = AsyncMock(return_value=True)
+    send_hybrid = AsyncMock(return_value={"sent": True})
+    render = AsyncMock(return_value="base64")
+    ctx = SimpleNamespace(
+        send=SimpleNamespace(text=send_text, hybrid=send_hybrid),
+        render=SimpleNamespace(html2png=AsyncMock(return_value={"image_base64": "base64"})),
+        logger=Mock(),
+    )
+    plugin._set_context(ctx)
+    config = plugin.get_default_config()
+    config["trigger"].update(tool_enabled=tool, cooldown_seconds=0)
+    config["card"]["enabled"] = card
+    plugin.set_plugin_config(config)
+    return plugin, ctx, send_text, send_hybrid, render
+
+
+def test_command_help_and_card_fallbacks():
+    async def exercise():
+        plugin, ctx, send_text, send_hybrid, _ = setup_plugin()
+        assert await plugin.handle_tldr(stream_id="s", matched_groups={}) == (True, HELP_TEXT, 2)
+        send_text.assert_awaited_once_with(HELP_TEXT, "s")
+        with patch.object(plugin, "_run", AsyncMock(return_value=summary())):
+            assert await plugin.handle_tldr(stream_id="s", matched_groups={"target": "https://example.com"}) == (True, "标题\n概览\n- 要点\n来源：https://example.com", 2)
+        send_hybrid.assert_awaited_once()
+        assert send_hybrid.await_args.kwargs["return_details"] is True
+
+        send_hybrid.reset_mock()
+        send_text.reset_mock()
+        ctx.render.html2png = AsyncMock(return_value={"success": False})
+        with patch.object(plugin, "_run", AsyncMock(return_value=summary())):
+            assert (await plugin.handle_tldr(stream_id="s2", matched_groups={"target": "https://example.com"}))[0] is True
+        send_text.assert_awaited_once()
+
+        send_hybrid.reset_mock()
+        send_text.reset_mock()
+        ctx.render.html2png = AsyncMock(return_value={"image_base64": "x"})
+        send_hybrid.return_value = {"sent": False}
+        with patch.object(plugin, "_run", AsyncMock(return_value=summary())):
+            await plugin.handle_tldr(stream_id="s3", matched_groups={"target": "https://example.com"})
+        send_text.assert_awaited_once()
+
+        send_hybrid.reset_mock()
+        send_text.reset_mock()
+        send_hybrid.side_effect = TimeoutError()
+        with patch.object(plugin, "_run", AsyncMock(return_value=summary())):
+            assert await plugin.handle_tldr(stream_id="s4", matched_groups={"target": "https://example.com"}) == (False, "", 0)
+        send_text.assert_not_awaited()
+
+    run(exercise())
+
+
+def test_tool_structured_no_send_and_permission():
+    async def exercise():
+        plugin, ctx, send_text, send_hybrid, _ = setup_plugin()
+        with patch.object(plugin, "_run", AsyncMock(return_value=summary())):
+            result = await plugin.summarize_content("https://example.com", stream_id="s")
+        assert result["success"] and result["summary"]["source_url"] == "https://example.com"
+        send_text.assert_not_awaited()
+        send_hybrid.assert_not_awaited()
+        plugin, *_ = setup_plugin(tool=False)
+        assert (await plugin.summarize_content("https://example.com", stream_id="s"))["success"] is False
+
+    run(exercise())
+
+
+def test_cooldown_cache_inflight_generation_and_unload():
+    async def exercise():
+        plugin, _, send_text, _, _ = setup_plugin(card=False)
+        config = plugin.get_default_config()
+        config["trigger"]["cooldown_seconds"] = 60
+        plugin.set_plugin_config(config)
+        calls = 0
+
+        async def work(*args):
+            nonlocal calls
+            calls += 1
+            await asyncio.sleep(0)
+            return summary()
+
+        plugin._get_pipeline()
+        with patch.object(plugin.pipeline, "_compute", work):
+            first = await plugin.handle_tldr(stream_id="s", matched_groups={"target": "https://example.com"})
+            second = await plugin.handle_tldr(stream_id="s", matched_groups={"target": "https://example.com"})
+        assert first[0] and second == (False, "", 0) and calls == 1
+
+        plugin.pipeline.cache.put(("web:https://example.com", 0), summary(), ttl_seconds=100)
+        assert plugin.pipeline.cache.get(("web:https://example.com", 0)) is not None
+        await plugin.on_config_update(CONFIG_RELOAD_SCOPE_SELF, {}, "2")
+        assert plugin.pipeline.cache.get(("web:https://example.com", 0)) is None
+        await plugin.on_unload()
+        assert not plugin.pipeline.inflight
+
+    run(exercise())
+
+
+def test_chat_never_public_cache():
+    plugin, _, _, _, _ = setup_plugin(card=False)
+    plugin.config.sources.chat_enabled = True
+    plugin.config.sources.chat_allowed_streams = ["a"]
+    assert plugin.pipeline is None
+    plugin._get_pipeline()
+    assert plugin.pipeline is not None
+    assert plugin.pipeline.cache.get(("chat:chat", 0)) is None
+
+
+def test_real_concurrent_inflight_and_canonical_keys():
+    async def exercise():
+        plugin, ctx, *_ = setup_plugin(card=False)
+        plugin._get_pipeline()
+        calls = 0
+
+        async def compute(*args):
+            nonlocal calls
+            calls += 1
+            await asyncio.sleep(0.02)
+            return summary()
+
+        plugin.pipeline._compute = compute
+        first, second = await asyncio.gather(
+            plugin.pipeline.process(ctx, "BV1AbCd?p=1", "s1"),
+            plugin.pipeline.process(ctx, "https://www.bilibili.com/video/BV1AbCd?p=1", "s2"),
+        )
+        assert calls == 1 and first == second
+
+    run(exercise())
+
+
+def test_old_generation_does_not_refill_cache_and_chat_isolated():
+    async def exercise():
+        plugin, ctx, *_ = setup_plugin(card=False)
+        plugin._get_pipeline()
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def compute(*args):
+            started.set()
+            await release.wait()
+            return summary()
+
+        plugin.pipeline._compute = compute
+        task = asyncio.create_task(plugin.pipeline.process(ctx, "https://example.com/a", "s"))
+        await started.wait()
+        await plugin.on_config_update(CONFIG_RELOAD_SCOPE_SELF, {}, "3")
+        release.set()
+        await task
+        assert not plugin.pipeline.cache.get(("web:https://example.com/a", 1))
+
+        plugin.config.sources.chat_enabled = True
+        plugin.config.sources.chat_allowed_streams = ["a"]
+        plugin.pipeline.update_settings(plugin.config)
+        plugin.pipeline._compute = compute
+        with pytest.raises(Exception):
+            await plugin.pipeline.process(ctx, "chat", "b")
+        assert plugin.pipeline.cache.get(("chat:a", plugin.pipeline.config_generation)) is None
+
+    run(exercise())
+
+
+def test_real_plugin_context_chat_rpc_end_to_end():
+    async def exercise():
+        calls = []
+
+        async def rpc(method, plugin_id, payload, **kwargs):
+            calls.append((method, payload))
+            capability = payload["capability"]
+            if capability == "message.get_recent":
+                return {"success": True, "messages": [{"message_id": "m1", "timestamp": "9999999999", "platform": "mock", "message_info": {}, "processed_plain_text": "讨论内容"}]}
+            if capability == "message.build_readable":
+                return {"success": True, "text": "讨论内容"}
+            if capability == "llm.generate":
+                return {"success": True, "response": "{\"overview\":\"群聊概览\",\"key_points\":[\"结论\"]}"}
+            if capability == "render.html2png":
+                return {"success": True, "result": {"image_base64": "img"}}
+            if capability == "send.hybrid":
+                return {"success": True, "sent": True, "message_id": "m1"}
+            raise AssertionError(capability)
+
+        ctx = PluginContext("local.maibot_plugin_tldr", rpc_call=rpc)
+        plugin = create_plugin()
+        plugin._set_context(ctx)
+        config = plugin.get_default_config()
+        config["sources"].update(chat_enabled=True, chat_allowed_streams=["trusted"])
+        config["trigger"].update(cooldown_seconds=0)
+        plugin.set_plugin_config(config)
+        result = await plugin.handle_tldr(stream_id="trusted", matched_groups={"target": "chat"})
+        assert result[0] and result[2] == 2
+        capabilities = [payload["capability"] for _, payload in calls]
+        assert {"message.get_recent", "message.build_readable", "llm.generate", "render.html2png", "send.hybrid"} <= set(capabilities)
+
+    run(exercise())

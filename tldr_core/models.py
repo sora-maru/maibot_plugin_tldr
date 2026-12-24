@@ -33,6 +33,9 @@ class SummaryResult(BaseModel):
     title: str = Field(min_length=1)
     overview: str = Field(min_length=1)
     key_points: tuple[str, ...] = ()
+    action_items: tuple[str, ...] = ()
+    open_questions: tuple[str, ...] = ()
+    evidence_refs: tuple[str, ...] = ()
     source_url: str | None = None
     coverage_note: str = ""
     partial: bool = False

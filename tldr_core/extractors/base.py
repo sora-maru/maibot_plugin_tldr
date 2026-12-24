@@ -22,6 +22,14 @@ class ExtractorNotReady(NotImplementedError):
     """来源抽取器尚未接入。"""
 
 
+def context_value(ctx: object, name: str, default: object = None) -> object:
+    value = getattr(ctx, name, default)
+    if value is not default:
+        return value
+    config = getattr(ctx, "config", None)
+    return getattr(config, name, default) if config is not None else default
+
+
 class BaseExtractor(ABC):
     source_type: ClassVar[SourceType]
 

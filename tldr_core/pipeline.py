@@ -1,0 +1,117 @@
+from __future__ import annotations
+
+import asyncio
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from typing import Any
+
+from .cache import MemoryCache
+from .errors import RateLimited, UnsupportedSource
+from .extractors import (
+    BilibiliExtractor, ChatExtractor, ExtractionRequest, GitHubExtractor, WebExtractor,
+)
+from .models import ExtractedContent, SourceType, SummaryResult
+from .router import Route, route_target
+from .summarizer import Summarizer
+
+
+class TldrPipeline:
+    @staticmethod
+    def _canonical_route_key(route: Route) -> str:
+        if route.source_type is SourceType.BILIBILI:
+            from .extractors.bilibili import BilibiliExtractor
+            video_id, page, _ = BilibiliExtractor.normalize(route.target)
+            return f"bilibili:{video_id}:p{page}"
+        if route.source_type is SourceType.GITHUB:
+            parsed = urlsplit(route.target if "://" in route.target else f"https://{route.target}")
+            parts = [part for part in parsed.path.split("/") if part]
+            repo = parts[1].removesuffix(".git") if len(parts) > 1 else ""
+            return f"github:{parts[0].lower()}/{repo.lower()}"
+        if route.source_type is SourceType.WEB:
+            parsed = urlsplit(route.target if "://" in route.target else f"https://{route.target}")
+            query = [(key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=True) if not key.lower().startswith(("utm_", "fbclid", "gclid", "mc_"))]
+            return f"web:{urlunsplit((parsed.scheme.lower(), parsed.netloc.lower(), parsed.path or '/', urlencode(query), ''))}"
+        return f"chat:{route.stream_id}"
+
+    def __init__(self, settings: Any) -> None:
+        self.settings = settings
+        self.config_generation = 0
+        self.cache: MemoryCache[SummaryResult] = MemoryCache()
+        self.cooldowns: MemoryCache[bool] = MemoryCache()
+        self.inflight: dict[tuple[str, int], asyncio.Task[SummaryResult]] = {}
+        self._semaphore = asyncio.Semaphore(int(settings.trigger.max_concurrent))
+
+    def update_settings(self, settings: Any) -> None:
+        old_limit = int(self.settings.trigger.max_concurrent)
+        self.settings = settings
+        if old_limit != int(settings.trigger.max_concurrent):
+            self._semaphore = asyncio.Semaphore(int(settings.trigger.max_concurrent))
+
+    def clear(self) -> None:
+        self.cache.clear()
+        self.cooldowns.clear()
+
+    def cancel(self) -> None:
+        for task in self.inflight.values():
+            if not task.done():
+                task.cancel()
+        self.inflight.clear()
+        self.clear()
+
+    def _route(self, target: str, stream_id: str) -> Route:
+        return route_target(target, self.settings.sources, trusted_stream_id=stream_id)
+
+    def _extractor(self, route: Route) -> Any:
+        if route.source_type is SourceType.BILIBILI:
+            return BilibiliExtractor()
+        if route.source_type is SourceType.GITHUB:
+            return GitHubExtractor()
+        if route.source_type is SourceType.CHAT:
+            return ChatExtractor(self.settings)
+        if route.source_type is SourceType.WEB:
+            return WebExtractor()
+        raise UnsupportedSource(stage="route")
+
+    async def _compute(self, ctx: Any, route: Route, generation: int) -> SummaryResult:
+        async with self._semaphore:
+            request = ExtractionRequest(
+                target=route.target,
+                stream_id=route.stream_id,
+                message_limit=self.settings.sources.chat_message_limit,
+                window_minutes=self.settings.sources.chat_window_minutes,
+            )
+            content: ExtractedContent = await self._extractor(route).extract(ctx, request)
+            summary = await Summarizer(self.settings.summary).summarize(ctx, content)
+        if route.source_type is not SourceType.CHAT and generation == self.config_generation:
+            self.cache.put(
+                (self._canonical_route_key(route), generation),
+                summary,
+                ttl_seconds=self.settings.trigger.cache_ttl_seconds,
+            )
+        return summary
+
+    async def process(self, ctx: Any, target: str, stream_id: str) -> SummaryResult:
+        route = self._route(target, stream_id)
+        route_key = self._canonical_route_key(route)
+        cooldown_key = (stream_id, route_key)
+        cooldown_seconds = self.settings.trigger.cooldown_seconds
+        if cooldown_seconds > 0 and not self.cooldowns.remember_once(
+            cooldown_key, True, ttl_seconds=cooldown_seconds
+        ):
+            raise RateLimited(source_type=route.source_type.value, stage="cooldown")
+        generation = self.config_generation
+        if route.source_type is not SourceType.CHAT:
+            cached = self.cache.get((route_key, generation))
+            if cached is not None:
+                return cached
+        key = (route_key, generation)
+        task = self.inflight.get(key)
+        if task is None:
+            task = asyncio.create_task(self._compute(ctx, route, generation))
+            self.inflight[key] = task
+
+            def cleanup(done: asyncio.Task[SummaryResult]) -> None:
+                if self.inflight.get(key) is done:
+                    self.inflight.pop(key, None)
+
+            task.add_done_callback(cleanup)
+        return await task
