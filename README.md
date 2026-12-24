@@ -1,35 +1,57 @@
 # MaiBot 长内容省流助手
 
-当前版本 **0.1.0**。支持公开来源抽取、结构化摘要、命令/工具双入口和卡片文字降级。
+面向 MaiBot 的长内容摘要插件，支持公开来源抽取、结构化摘要和卡片/文本双重输出。
 
-## 一期规划
+- 插件 ID：`github.sora-maru.tldr`
+- 当前版本：`0.1.0`
+- 适用环境：`MaiBot 1.4.8 – 1.5.x / 插件 SDK 2.23 – 2.24`
 
-- **哔哩哔哩视频**：支持 BV、AV、视频链接及 b23.tv 短链。优先使用可访问的字幕，无字幕时明确标注仅依据简介或热评。
-- **通用网页与 GitHub**：网页抽取去噪；公开 GitHub 仓库优先归纳说明文档、技术栈与最近正式发布。
-- **群聊防爬楼**：仅在获授权的当前群聊内，概括近期话题、已确认结论及待跟进事项。
+## 一、功能概览
 
-## 安装与配置
+- **哔哩哔哩视频**：支持 BV、AV、`b23.tv` 短链和小程序分享；优先使用字幕，缺少字幕时回退到简介与热评，并明确标注覆盖说明。
+- **公开网页**：安全抓取公开网页正文，进行正文去噪并防 SSRF。
+- **GitHub 公开仓库**：归纳仓库 README、主要语言和最新 Release。
+- **授权群聊**：仅在已授权范围内抓取近期消息，归纳群聊话题、结论与待跟进事项。
+- 摘要默认渲染为 PNG 图片卡片，渲染失败时回退为纯文本；长内容采用分块 Map–Reduce 摘要，并通过冷却与缓存减少重复请求和刷屏。
 
-1. 将插件目录放入 MaiBot 的 `plugins/` 下，保持 `_manifest.json` 与 `plugin.py` 位于目录根部。目标范围：Host 1.4.8–1.5.x、SDK 2.23–2.24，插件源码要求 Python 3.10 或更新版本。
-2. 在 MaiBot 使用的 Python 环境确认 SDK 已安装且版本在上述范围内；本地开发时可用 `python -m pip install -r requirements-dev.txt`。Host 已管理 SDK 时不要在运行环境另装一份覆盖它。
-3. 加载后由 Runner 生成 `config.toml`，可在 WebUI 查看五组中文配置。命令入口默认启用，模型工具和群聊摘要默认关闭。后续启用群聊时还需填写经授权的群聊流白名单；模型复用 Host 路由，不需要在插件里填模型密钥。
+## 二、安装与配置
 
-## 指令与调试
+可在 MaiBot WebUI 的插件页直接上传 ZIP；也可以将插件目录解压到 `plugins/`。运行依赖：
 
-| 入口 | 当前行为 | 一期计划 |
-|---|---|---|
-| `/tldr` | 显示用法 | 显示支持的输入与限额 |
-| `/tldr <链接或视频编号>` | 抽取并摘要 | 归纳公开视频、网页或仓库 |
-| `/tldr chat` | 归纳当前授权群聊 | 需启用群聊与流白名单 |
-| `summarize_content(target)` | 默认关闭 | 返回结构化摘要，不主动发送消息 |
+- `aiohttp>=3.9,<4`
+- `beautifulsoup4>=4.12,<5`
 
-从本工作区根目录用 PowerShell 运行冒烟测试（使用已安装 pytest、Pydantic 和 msgpack 的 Python 环境）：
+插件加载后，可在 WebUI 查看 5 组中文配置。默认开启命令和自动链接省流，默认关闭群聊爬楼与模型工具；模型调用复用宿主模型路由，无需额外填写密钥。默认输出词元上限为 `1500`。
 
-```powershell
-$env:MAIBOT_PLUGIN_SDK_PATH = (Resolve-Path work/maibot-sdk-v2.24.0).Path
-$env:PYTHONPATH = "$env:MAIBOT_PLUGIN_SDK_PATH;$(Resolve-Path outputs/maibot_plugin_tldr)"
-python -m pytest -o cache_dir=outputs/maibot_plugin_tldr/.pytest_cache outputs/maibot_plugin_tldr/tests/test_smoke.py -q
-```
+## 三、触发方式与命令
 
-设计与实施顺序见 [DESIGN.md](DESIGN.md)。
-# 命令：/省流 或 @机器人 省流；群聊与私聊支持自动链接省流，亦可调用 summarize_content。
+| 入口 | 用法与说明 |
+| --- | --- |
+| `/省流` | 查看命令用法。 |
+| `/省流 <链接或BV/AV>` | 摘要哔哩哔哩视频、公开网页或 GitHub 仓库。 |
+| `@机器人 省流 <目标>` | 在提及机器人时，按目标内容执行摘要。 |
+| `/省流 群聊` | 摘要当前已授权群聊的近期消息；需开启群聊爬楼并配置聊天流 ID 白名单。 |
+| 自动链接与 B 站小程序省流 | 群聊和私聊均可自动处理链接及 B 站小程序；总开关下设 B 站、GitHub、网页三类独立开关。 |
+| `summarize_content(target)` | 模型工具入口，默认关闭；开启后可供模型按需调用。 |
+
+群聊内不响应既没有 `/` 前缀、又没有 `@机器人` 的裸词“省流”。
+
+## 四、排障与本地测试
+
+<details>
+<summary>常见问题与本地测试</summary>
+
+- **群聊爬楼没有结果**：需同时打开群聊爬楼开关，并填写宿主聊天流 ID 白名单；仅打开其中一项不会抓取。
+- **B 站没有字幕**：插件会回退到视频简介或热评，并在摘要中附带覆盖说明。
+- **网页或超长文档摘要不完整**：在 WebUI 适当调大输出词元上限，再重新发起摘要。
+- **运行本地测试**：从工作区根目录在已安装 pytest、Pydantic 和 msgpack 的 Python 环境执行：
+
+  ```powershell
+  $env:MAIBOT_PLUGIN_SDK_PATH = (Resolve-Path work/maibot-sdk-v2.24.0).Path
+  $env:PYTHONPATH = "$env:MAIBOT_PLUGIN_SDK_PATH;$(Resolve-Path outputs/maibot_plugin_tldr)"
+  python -m pytest -o cache_dir=outputs/maibot_plugin_tldr/.pytest_cache outputs/maibot_plugin_tldr/tests/test_smoke.py -q
+  ```
+
+设计与实施说明见 [DESIGN.md](DESIGN.md)。
+
+</details>
