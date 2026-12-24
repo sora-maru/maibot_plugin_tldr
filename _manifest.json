@@ -3,7 +3,7 @@
   "id": "local.maibot_plugin_tldr",
   "version": "0.1.0",
   "name": "MaiBot 长内容省流助手",
-  "description": "面向哔哩哔哩视频、网页与 GitHub 仓库、群聊历史的长内容省流助手。",
+  "description": "提供 /tldr 命令与 summarize_content 工具，支持哔哩哔哩、网页、GitHub 与授权群聊历史四类来源；采用 Map-Reduce 分块摘要降低长内容消耗，并在卡片渲染失败时自动降级为文本发送。",
   "author": {
     "name": "本地项目维护者",
     "url": "http://localhost/local.maibot_plugin_tldr"
@@ -21,7 +21,11 @@
     "max_version": "2.24.99"
   },
   "plugin_type": "tool",
-  "dependencies": [],
+  "display": {"icon": {"type": "lucide", "value": "file-text"}},
+  "dependencies": [
+    {"type": "python_package", "name": "aiohttp", "version_spec": ">=3.9,<4"},
+    {"type": "python_package", "name": "beautifulsoup4", "version_spec": ">=4.12,<5"}
+  ],
   "capabilities": [
     "send.text",
     "send.hybrid",
