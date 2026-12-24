@@ -39,10 +39,12 @@ class TldrPipeline:
         self.cooldowns: MemoryCache[bool] = MemoryCache()
         self.inflight: dict[tuple[str, int], asyncio.Task[SummaryResult]] = {}
         self._semaphore = asyncio.Semaphore(int(settings.trigger.max_concurrent))
+        self._bilibili = BilibiliExtractor(settings=settings.sources)
 
     def update_settings(self, settings: Any) -> None:
         old_limit = int(self.settings.trigger.max_concurrent)
         self.settings = settings
+        self._bilibili.settings = settings.sources
         if old_limit != int(settings.trigger.max_concurrent):
             self._semaphore = asyncio.Semaphore(int(settings.trigger.max_concurrent))
 
@@ -62,7 +64,7 @@ class TldrPipeline:
 
     def _extractor(self, route: Route) -> Any:
         if route.source_type is SourceType.BILIBILI:
-            return BilibiliExtractor()
+            return self._bilibili
         if route.source_type is SourceType.GITHUB:
             return GitHubExtractor()
         if route.source_type is SourceType.CHAT:
@@ -70,6 +72,20 @@ class TldrPipeline:
         if route.source_type is SourceType.WEB:
             return WebExtractor()
         raise UnsupportedSource(stage="route")
+
+    def _cache_route_key(self, ctx: Any, route: Route) -> str:
+        route_key = self._canonical_route_key(route)
+        if route.source_type is SourceType.BILIBILI:
+            from .bili_auth import credential_fingerprint, resolve_bilibili_credential
+            own_dir = getattr(getattr(ctx, "paths", None), "data_dir", None)
+            sources = self.settings.sources
+            credential, source = resolve_bilibili_credential(
+                own_dir,
+                share_bilibili_login=bool(getattr(sources, "bilibili_share_login", True)),
+                manual_sessdata=str(getattr(sources, "bilibili_sessdata", "") or ""),
+            )
+            route_key = f"{route_key}:{credential_fingerprint(credential, source)}"
+        return route_key
 
     async def _compute(self, ctx: Any, route: Route, generation: int) -> SummaryResult:
         async with self._semaphore:
@@ -79,11 +95,12 @@ class TldrPipeline:
                 message_limit=self.settings.sources.chat_message_limit,
                 window_minutes=self.settings.sources.chat_window_minutes,
             )
+            route_key = self._cache_route_key(ctx, route)
             content: ExtractedContent = await self._extractor(route).extract(ctx, request)
             summary = await Summarizer(self.settings.summary).summarize(ctx, content)
-        if route.source_type is not SourceType.CHAT and generation == self.config_generation:
+        if route.source_type is not SourceType.CHAT and generation == self.config_generation and route_key == self._cache_route_key(ctx, route):
             self.cache.put(
-                (self._canonical_route_key(route), generation),
+                (route_key, generation),
                 summary,
                 ttl_seconds=self.settings.trigger.cache_ttl_seconds,
             )
@@ -91,7 +108,7 @@ class TldrPipeline:
 
     async def process(self, ctx: Any, target: str, stream_id: str) -> SummaryResult:
         route = self._route(target, stream_id)
-        route_key = self._canonical_route_key(route)
+        route_key = self._cache_route_key(ctx, route)
         cooldown_key = (stream_id, route_key)
         cooldown_seconds = self.settings.trigger.cooldown_seconds
         if cooldown_seconds > 0 and not self.cooldowns.remember_once(

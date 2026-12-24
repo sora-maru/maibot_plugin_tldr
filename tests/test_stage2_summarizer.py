@@ -40,6 +40,18 @@ def test_single_chunk_contract_and_inherited_fields():
     assert call.kwargs == {"task_name": None, "model_name": "model-x", "max_tokens": 321}
 
 
+def test_compact_prompt_and_output_limits():
+    host = ctx([ok()])
+    run(Summarizer().summarize(host, content()))
+    prompt = host.llm.generate.await_args.args[0]
+    assert "严格 1 句话" in prompt and "30–50" in prompt
+    assert "2–3" in prompt and "35 字" in prompt and "默认留空数组" in prompt
+    result = Summarizer._result(content(), {"overview": "长" * 300, "key_points": [str(index) for index in range(9)], "action_items": ["行动"] * 8, "open_questions": ["问题"] * 8, "evidence_refs": ["证据"] * 8}, partial=False, note="")
+    assert len(result.overview) == 180
+    assert len(result.key_points) == 4 and len(result.action_items) == 3
+    assert len(result.open_questions) == 2 and len(result.evidence_refs) == 2
+
+
 def test_summary_output_default_is_1500_and_outer_json_is_recovered():
     assert SummarySettings().max_output_tokens == 1500
     value = Summarizer._parse({"success": True, "response": 'Result follows: {"overview":"short","key_points":["one"]} done.'})

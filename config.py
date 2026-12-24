@@ -47,6 +47,11 @@ class TriggerSettings(PluginConfigBase):
         description="每个插件进程同时处理的摘要任务上限。",
         json_schema_extra={"label": "同时执行任务上限"},
     )
+    admin_users: list[str] = Field(
+        default_factory=list,
+        description="允许在私聊执行 /省流 登录 与 /省流 退出登录的管理员 QQ 号。",
+        json_schema_extra={"label": "插件管理员"},
+    )
 
 
     auto_link_enabled: bool = Field(default=True, description="是否启用群聊与私聊中的自动链接省流。", json_schema_extra={"label": "启用自动链接省流"})
@@ -64,6 +69,14 @@ class SourceSettings(PluginConfigBase):
     bilibili_enabled: bool = Field(
         default=True, description="允许处理哔哩哔哩视频编号和分享链接。",
         json_schema_extra={"label": "启用哔哩哔哩视频"},
+    )
+    bilibili_share_login: bool = Field(
+        default=True, description="共用同级 Bilibili 插件的登录状态。",
+        json_schema_extra={"label": "共用 Bilibili 插件登录状态"},
+    )
+    bilibili_sessdata: str = Field(
+        default="", description="可选的 B 站 SESSDATA；优先级低于扫码和共用登录状态。",
+        json_schema_extra={"label": "B 站 SESSDATA（可选）", "x-widget": "password"},
     )
     web_enabled: bool = Field(
         default=True, description="允许抽取公开网页的正文。", json_schema_extra={"label": "启用通用网页"}

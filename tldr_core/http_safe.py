@@ -132,7 +132,10 @@ class SafeHttpClient:
             response_headers = {str(key).lower(): str(value) for key, value in response.get("headers", {}).items()}
             location = response.get("redirect_url") or response_headers.get("location")
             if status in {301, 302, 303, 307, 308} and location:
-                current = validate_public_url(urljoin(current, str(location)))
+                redirected = validate_public_url(urljoin(current, str(location)))
+                if urlsplit(redirected).netloc.lower() != urlsplit(current).netloc.lower() or urlsplit(redirected).scheme != urlsplit(current).scheme:
+                    headers = {key: value for key, value in (headers or {}).items() if key.lower() not in {"cookie", "authorization"}}
+                current = redirected
                 continue
             body = response.get("body", b"")
             if isinstance(body, str):

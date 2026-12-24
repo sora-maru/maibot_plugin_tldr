@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from typing import Any, cast
 
 from maibot_sdk import CONFIG_RELOAD_SCOPE_SELF, Command, HookHandler, MaiBotPlugin, Tool
@@ -16,6 +17,7 @@ if __package__:
     from .tldr_core.auto_link import extract_auto_link_target
     from .tldr_core.models import SourceType
     from .tldr_core.router import route_target
+    from .tldr_core.bili_auth import BiliCredentialStore, BiliLoginError, BiliQrLoginClient, resolve_bilibili_credential
 else:
     from config import TldrConfig
     from tldr_core.cache import MemoryCache
@@ -25,10 +27,11 @@ else:
     from tldr_core.auto_link import extract_auto_link_target
     from tldr_core.models import SourceType
     from tldr_core.router import route_target
+    from tldr_core.bili_auth import BiliCredentialStore, BiliLoginError, BiliQrLoginClient, resolve_bilibili_credential
 
 
 COMMAND_PATTERN = r"^\s*/?省流(?:[^\S\r\n]+(?P<target>\S[^\r\n]*))?\s*$"
-HELP_TEXT = "用法：/省流 链接、BV/AV 编号，或 /省流 群聊 归纳当前授权群聊（也可 @机器人 省流 ...）。"
+HELP_TEXT = "用法：/省流 链接、BV/AV 编号，或 /省流 群聊；管理员可私聊 /省流 登录。"
 
 
 def format_summary(summary: SummaryResult) -> str:
@@ -56,6 +59,8 @@ class TldrPlugin(MaiBotPlugin):
         self.pipeline: TldrPipeline | None = None
         self._auto_tasks: set[asyncio.Task[Any]] = set()
         self._auto_seen: MemoryCache[bool] = MemoryCache(max_entries=512)
+        self._login_lock = asyncio.Lock()
+        self._login_task: asyncio.Task[Any] | None = None
 
     def _get_pipeline(self) -> TldrPipeline:
         settings = cast(TldrConfig, self.config)
@@ -77,6 +82,9 @@ class TldrPlugin(MaiBotPlugin):
         if self._auto_tasks:
             await asyncio.gather(*self._auto_tasks, return_exceptions=True)
         self._auto_tasks.clear()
+        if self._login_task and not self._login_task.done():
+            self._login_task.cancel()
+            await asyncio.gather(self._login_task, return_exceptions=True)
         self._auto_seen.clear()
         if self.pipeline is not None:
             self.pipeline.cancel()
@@ -92,6 +100,50 @@ class TldrPlugin(MaiBotPlugin):
 
     async def _run(self, target: str, stream_id: str) -> SummaryResult:
         return await self._get_pipeline().process(self.ctx, target, stream_id)
+
+    def _clear_login_cache(self) -> None:
+        self.cache.clear()
+        if self.pipeline is not None:
+            self.pipeline.config_generation += 1
+            self.pipeline.clear()
+
+    async def _login_worker(self, stream_id: str) -> None:
+        reply = "二维码已过期或登录超时，请重新执行 /省流 登录。"
+        try:
+            client = BiliQrLoginClient()
+            qr = await client.generate_qrcode()
+            sent = await self.ctx.send.hybrid([
+                {"type": "image", "content": qr.image_b64},
+                {"type": "text", "content": "请用 B 站客户端扫码确认，有效期 3 分钟。"},
+            ], stream_id, return_details=True)
+            if not (sent is True or isinstance(sent, dict) and sent.get("sent") is True):
+                raise BiliLoginError("二维码发送失败，请重新执行 /省流 登录。")
+            deadline = time.monotonic() + 180
+            while time.monotonic() < deadline:
+                await asyncio.sleep(2)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                result = await asyncio.wait_for(client.poll(), timeout=remaining)
+                if result.is_done:
+                    BiliCredentialStore(self.ctx.paths.data_dir).save(result.credential or {})
+                    self._clear_login_cache()
+                    reply = "B 站扫码登录成功。"
+                    break
+                if result.login_state_code == 86038:
+                    break
+        except asyncio.CancelledError:
+            raise
+        except TimeoutError:
+            pass
+        except BiliLoginError as exc:
+            reply = str(exc)
+        except Exception:
+            reply = "B 站扫码登录失败，请检查网络及加密、二维码依赖后重试。"
+        try:
+            await self.ctx.send.text(reply, stream_id)
+        except Exception:
+            self.ctx.logger.warning("B 站登录结果发送失败")
 
     async def _send_summary(self, summary: SummaryResult, stream_id: str) -> tuple[bool, str]:
         settings = cast(TldrConfig, self.config)
@@ -152,6 +204,45 @@ class TldrPlugin(MaiBotPlugin):
             if not mentioned:
                 return False, "", 0
         target = ((matched_groups or {}).get("target") or "").strip()
+        command = target.strip()
+        if command in {"登录", "扫码登录", "退出登录", "登录状态"}:
+            user_info = kwargs.get("user_info") if isinstance(kwargs.get("user_info"), dict) else {}
+            user_id = str(user_info.get("user_id") or kwargs.get("user_id") or "")
+            is_admin = bool(kwargs.get("is_local_operator")) or user_id in {str(item) for item in settings.trigger.admin_users}
+            if command == "登录状态":
+                credential, source = resolve_bilibili_credential(self.ctx.paths.data_dir, share_bilibili_login=settings.sources.bilibili_share_login, manual_sessdata=settings.sources.bilibili_sessdata)
+                label = {"own_qr": "本插件扫码登录", "shared_bilibili": "共用 Bilibili 插件登录", "manual_config": "手动 SESSDATA", "anonymous": "未登录"}.get(source, "未登录")
+                reply = f"B 站登录状态：{label}" if credential else "B 站登录状态：未登录"
+                sent = await self.ctx.send.text(reply, stream_id)
+                return bool(sent), reply if sent else "", 2 if sent else 0
+            if not is_admin:
+                reply = "仅插件管理员可执行此命令。"
+                sent = await self.ctx.send.text(reply, stream_id)
+                return bool(sent), reply if sent else "", 2 if sent else 0
+            if group_id:
+                reply = "登录管理命令仅支持私聊。"
+                sent = await self.ctx.send.text(reply, stream_id)
+                return bool(sent), reply if sent else "", 2 if sent else 0
+            if command == "退出登录":
+                if self._login_task and not self._login_task.done():
+                    self._login_task.cancel()
+                    await asyncio.gather(self._login_task, return_exceptions=True)
+                BiliCredentialStore(self.ctx.paths.data_dir).clear()
+                self._clear_login_cache()
+                _, remaining_source = resolve_bilibili_credential(self.ctx.paths.data_dir, share_bilibili_login=settings.sources.bilibili_share_login)
+                reply = "已清除本插件扫码登录凭据。" + ("仍存在共用的 Bilibili 插件登录态。" if remaining_source == "shared_bilibili" else "未发现共用的 Bilibili 插件登录态。")
+                if settings.sources.bilibili_sessdata.strip():
+                    reply += "仍保留手动配置的 SESSDATA。"
+                sent = await self.ctx.send.text(reply, stream_id)
+                return bool(sent), reply if sent else "", 2 if sent else 0
+            async with self._login_lock:
+                if self._login_task and not self._login_task.done():
+                    reply = "扫码登录正在进行，请稍候。"
+                else:
+                    self._login_task = asyncio.create_task(self._login_worker(stream_id))
+                    reply = "正在生成 B 站登录二维码……"
+                sent = await self.ctx.send.text(reply, stream_id)
+                return bool(sent), reply if sent else "", 2 if sent else 0
         if not target:
             sent = await self.ctx.send.text(HELP_TEXT, stream_id)
             return bool(sent), HELP_TEXT if sent else "", 2 if sent else 0
