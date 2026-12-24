@@ -49,6 +49,12 @@ class TriggerSettings(PluginConfigBase):
     )
 
 
+    auto_link_enabled: bool = Field(default=True, description="是否启用群聊与私聊中的自动链接省流。", json_schema_extra={"label": "启用自动链接省流"})
+    auto_link_bilibili: bool = Field(default=True, description="是否自动处理哔哩哔哩视频、小程序和分享链接。", json_schema_extra={"label": "自动省流 B 站与小程序"})
+    auto_link_github: bool = Field(default=True, description="是否自动处理 GitHub 仓库链接。", json_schema_extra={"label": "自动省流 GitHub 仓库"})
+    auto_link_web: bool = Field(default=True, description="是否自动处理普通网页链接。", json_schema_extra={"label": "自动省流普通网页"})
+
+
 class SourceSettings(PluginConfigBase):
     """控制一期的公开内容来源和独立授权的群聊来源。"""
 

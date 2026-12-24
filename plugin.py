@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
+import re
 from typing import Any, cast
 
-from maibot_sdk import CONFIG_RELOAD_SCOPE_SELF, Command, MaiBotPlugin, Tool
-from maibot_sdk.types import ToolParameterInfo, ToolParamType
+from maibot_sdk import CONFIG_RELOAD_SCOPE_SELF, Command, HookHandler, MaiBotPlugin, Tool
+from maibot_sdk.types import HookMode, ToolParameterInfo, ToolParamType
 
 if __package__:
     from .config import TldrConfig
@@ -11,16 +13,22 @@ if __package__:
     from .tldr_core.errors import RateLimited, TldrError
     from .tldr_core.models import SummaryResult
     from .tldr_core.pipeline import TldrPipeline
+    from .tldr_core.auto_link import extract_auto_link_target
+    from .tldr_core.models import SourceType
+    from .tldr_core.router import route_target
 else:
     from config import TldrConfig
     from tldr_core.cache import MemoryCache
     from tldr_core.errors import RateLimited, TldrError
     from tldr_core.models import SummaryResult
     from tldr_core.pipeline import TldrPipeline
+    from tldr_core.auto_link import extract_auto_link_target
+    from tldr_core.models import SourceType
+    from tldr_core.router import route_target
 
 
-COMMAND_PATTERN = r"^\s*/tldr(?:[^\S\r\n]+(?P<target>\S[^\r\n]*))?\s*$"
-HELP_TEXT = "用法：/tldr 链接、BV/AV 编号，或 /tldr chat 归纳当前授权群聊。"
+COMMAND_PATTERN = r"^\s*/?省流(?:[^\S\r\n]+(?P<target>\S[^\r\n]*))?\s*$"
+HELP_TEXT = "用法：/省流 链接、BV/AV 编号，或 /省流 群聊 归纳当前授权群聊（也可 @机器人 省流 ...）。"
 
 
 def format_summary(summary: SummaryResult) -> str:
@@ -46,6 +54,8 @@ class TldrPlugin(MaiBotPlugin):
         super().__init__()
         self.cache: MemoryCache[SummaryResult] = MemoryCache()
         self.pipeline: TldrPipeline | None = None
+        self._auto_tasks = set()
+        self._auto_seen = set()
 
     def _get_pipeline(self) -> TldrPipeline:
         settings = cast(TldrConfig, self.config)
@@ -115,7 +125,7 @@ class TldrPlugin(MaiBotPlugin):
             self.__renderer = CardRenderer()
         return self.__renderer
 
-    @Command("tldr", description="长内容省流助手", pattern=COMMAND_PATTERN)
+    @Command("shengliu", description="长内容省流助手（支持 /省流 或 @机器人 省流）", pattern=COMMAND_PATTERN)
     async def handle_tldr(
         self, stream_id: str = "", matched_groups: dict[str, str | None] | None = None, **kwargs: object
     ) -> tuple[bool, str, int]:
@@ -136,6 +146,28 @@ class TldrPlugin(MaiBotPlugin):
             self.ctx.logger.warning("省流请求失败：%s", err.log_fields())
             sent = await self.ctx.send.text(err.user_message, stream_id)
             return bool(sent), err.user_message if sent else "", 2 if sent else 0
+
+    @HookHandler("chat.receive.after_process", name="tldr_auto_link", mode=HookMode.OBSERVE)
+    async def tldr_auto_link(self, message=None, **kwargs):
+        settings=cast(TldrConfig,self.config)
+        if not settings.plugin.enabled or not settings.trigger.auto_link_enabled or not isinstance(message,dict): return
+        target=extract_auto_link_target(message)
+        if not target or message.get("is_notify") or message.get("is_command") or re.fullmatch(COMMAND_PATTERN,str(message.get("processed_plain_text") or "")): return
+        try:
+            route=route_target(target,settings.sources)
+            if route.source_type is SourceType.CHAT: return
+            if route.source_type is SourceType.BILIBILI and not settings.trigger.auto_link_bilibili: return
+            if route.source_type is SourceType.GITHUB and not settings.trigger.auto_link_github: return
+            if route.source_type is SourceType.WEB and not settings.trigger.auto_link_web: return
+            stream_id=str(message.get("session_id") or message.get("stream_id") or "")
+            key=(stream_id,str(message.get("message_id") or ""))
+            if not stream_id or key in self._auto_seen: return
+            self._auto_seen.add(key)
+            await self._send_summary(await self._run(target,stream_id),stream_id)
+        except TldrError as err:
+            self.ctx.logger.info("auto link skipped: %s",err.log_fields())
+        except Exception as err:
+            self.ctx.logger.info("auto link skipped: %s",type(err).__name__)
 
     @Tool(
         "summarize_content",

@@ -42,6 +42,7 @@ def test_default_config_and_chinese_schema():
     assert defaults["plugin"] == {"enabled": True, "config_version": "1.0.0"}
     assert defaults["trigger"]["command_enabled"] is True
     assert defaults["trigger"]["tool_enabled"] is False
+    assert all(defaults["trigger"][name] is True for name in ("auto_link_enabled", "auto_link_bilibili", "auto_link_github", "auto_link_web"))
     assert defaults["sources"]["chat_enabled"] is False
     assert defaults["sources"]["chat_allowed_streams"] == []
     assert defaults["summary"]["task_name"] == "utils"
@@ -85,12 +86,12 @@ def test_manifest_and_sdk_components():
     assert isinstance(plugin, MaiBotPlugin)
     components = {component["name"]: component for component in plugin.get_components()}
     assert {name: item["type"] for name, item in components.items()} == {
-        "tldr": "COMMAND", "summarize_content": "TOOL",
+        "shengliu": "COMMAND", "summarize_content": "TOOL", "tldr_auto_link": "HOOK_HANDLER",
     }
-    pattern = components["tldr"]["metadata"]["command_pattern"]
-    assert re.fullmatch(pattern, "/tldr")
-    assert re.fullmatch(pattern, "/tldr chat")["target"] == "chat"
-    assert not re.fullmatch(pattern, "/tldr_other")
+    pattern = components["shengliu"]["metadata"]["command_pattern"]
+    assert re.fullmatch(pattern, "/省流")
+    assert re.fullmatch(pattern, "省流 chat")["target"] == "chat"
+    assert not re.fullmatch(pattern, "/tldr")
     parameters = components["summarize_content"]["metadata"]["parameters"]
     assert [(item["name"], item["param_type"], item["required"]) for item in parameters] == [
         ("target", "string", True),

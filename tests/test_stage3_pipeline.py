@@ -202,7 +202,7 @@ def test_real_plugin_context_chat_rpc_end_to_end():
                 return {"success": True, "sent": True, "message_id": "m1"}
             raise AssertionError(capability)
 
-        ctx = PluginContext("local.maibot_plugin_tldr", rpc_call=rpc)
+        ctx = PluginContext("github.sora-maru.tldr", rpc_call=rpc)
         plugin = create_plugin()
         plugin._set_context(ctx)
         config = plugin.get_default_config()

@@ -69,15 +69,15 @@ def child(host, sdk):
                 shutil.copytree(ROOT, directory, ignore=shutil.ignore_patterns(".git", "__pycache__", ".ruff_cache"))
                 assert str(directory) not in sys.path and str(ROOT) not in sys.path
                 for _ in range(2):
-                    meta = loader._load_single_plugin("local.maibot_plugin_tldr", directory, manifest, directory / "plugin.py")
+                    meta = loader._load_single_plugin("github.sora-maru.tldr", directory, manifest, directory / "plugin.py")
                     assert meta is not None
-                    assert meta.instance.__class__.__module__ == "_maibot_plugin_local_maibot_plugin_tldr"
+                    assert meta.instance.__class__.__module__ == "_maibot_plugin_github_sora_maru_tldr"
                     assert meta.instance.__class__.__module__ + ".tldr_core.pipeline" in sys.modules
                     assert sys.modules["tldr_core"] is unrelated
                     assert list(sys.path) == original_path
                     asyncio.run(lifecycle(meta.instance, temporary / "data"))
-                    removed = loader.purge_plugin_modules("local.maibot_plugin_tldr", str(directory))
-                    assert "_maibot_plugin_local_maibot_plugin_tldr.tldr_core.pipeline" in removed
+                    removed = loader.purge_plugin_modules("github.sora-maru.tldr", str(directory))
+                    assert "_maibot_plugin_github_sora_maru_tldr.tldr_core.pipeline" in removed
                     assert sys.modules["tldr_core"] is unrelated
             print(f"PASS unchanged Host {host_version} loader: isolated import, 2 directory names, 4 load/unload cycles, reload purge, no global tldr_core collision")
         finally:

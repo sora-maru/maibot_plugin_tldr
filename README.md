@@ -32,3 +32,4 @@ python -m pytest -o cache_dir=outputs/maibot_plugin_tldr/.pytest_cache outputs/m
 ```
 
 设计与实施顺序见 [DESIGN.md](DESIGN.md)。
+# 命令：/省流 或 @机器人 省流；群聊与私聊支持自动链接省流，亦可调用 summarize_content。
