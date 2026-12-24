@@ -184,12 +184,18 @@ class SafeHttpClient:
             request_headers["Accept-Encoding"] = "gzip, deflate"
         async with aiohttp.ClientSession(timeout=timeout, connector=connector, auto_decompress=False) as session:
             async with session.get(url, headers=request_headers, allow_redirects=False) as response:
-                body = await response.content.read(self.max_response_bytes + 1)
-                if len(body) > self.max_response_bytes:
-                    raise SourceUnavailable(source_type="web", stage="body", status_code=response.status)
+                body = await self._read_limited_body(response.content, response.status)
                 return {
                     "status": response.status,
                     "headers": dict(response.headers),
                     "body": body,
                     "content_type": response.headers.get("Content-Type", ""),
                 }
+
+    async def _read_limited_body(self, content: Any, status: int) -> bytes:
+        chunks = bytearray()
+        async for chunk in content.iter_chunked(65536):
+            chunks.extend(chunk)
+            if len(chunks) > self.max_response_bytes:
+                raise SourceUnavailable(source_type="web", stage="body", status_code=status)
+        return bytes(chunks)

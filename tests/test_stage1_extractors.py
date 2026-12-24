@@ -92,6 +92,35 @@ def test_safe_http_limits_body_and_streams_gzip():
     with pytest.raises(SourceUnavailable):
         run(SafeHttpClient(lambda url: response(compressed, headers={"Content-Encoding": "gzip"}), max_decompressed_bytes=20).fetch("https://example.com"))
 
+
+def test_aiohttp_fetch_reads_all_stream_chunks_and_stops_over_limit():
+    class Content:
+        def __init__(self, chunks):
+            self.chunks = chunks
+            self.iterated = 0
+
+        async def iter_chunked(self, size):
+            for chunk in self.chunks:
+                self.iterated += 1
+                yield chunk
+
+    class Response:
+        status = 200
+        headers = {"Content-Type": "text/html"}
+        def __init__(self, chunks):
+            self.content = Content(chunks)
+
+    async def fetch(chunks, limit):
+        client = SafeHttpClient(max_response_bytes=limit)
+        response_obj = Response(chunks)
+        body = await client._read_limited_body(response_obj.content, response_obj.status)
+        return body, response_obj.content.iterated
+
+    body, count = run(fetch([b"first-", b"second-", b"third"], 32))
+    assert body == b"first-second-third" and count == 3
+    with pytest.raises(SourceUnavailable):
+        run(fetch([b"1234", b"5678", b"9"], 8))
+
 def test_safe_http_brotli_and_unknown_encoding_are_safe():
     payload = b"brotli payload" * 20
     pytest.importorskip("brotli")
