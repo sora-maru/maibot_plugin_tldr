@@ -21,6 +21,28 @@ def _host_is(hostname: str | None, domain: str) -> bool:
     return host == domain or host.endswith("." + domain)
 
 
+def _valid_bare_host(value: str) -> bool:
+    try:
+        parsed = urlsplit("https://" + value)
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return False
+    if not hostname or parsed.username or parsed.password or any(ch.isspace() for ch in value):
+        return False
+    if port is not None and not 0 < port <= 65535:
+        return False
+    if re.fullmatch(r"(?:\d{1,3}\.){3}\d{1,3}", hostname):
+        return all(int(part) <= 255 for part in hostname.split("."))
+    if hostname == "localhost":
+        return True
+    labels = hostname.rstrip(".").split(".")
+    if len(labels) < 2 or any(not re.fullmatch(r"[A-Za-z0-9-]+", label) or label[0] == "-" or label[-1] == "-" for label in labels):
+        return False
+    tld = labels[-1]
+    return bool(re.fullmatch(r"[A-Za-z]{2,}", tld) or re.fullmatch(r"xn--[A-Za-z0-9-]+", tld))
+
+
 def route_target(target: str, settings: Any, *, trusted_stream_id: str = "") -> Route:
     value = target.strip()
     if not value:
@@ -32,18 +54,25 @@ def route_target(target: str, settings: Any, *, trusted_stream_id: str = "") -> 
         if not getattr(settings, "chat_enabled", False) or not trusted_stream_id or trusted_stream_id not in getattr(settings, "chat_allowed_streams", []):
             raise PermissionDenied(source_type="chat", stage="route")
         return Route(SourceType.CHAT, "chat", trusted_stream_id)
-    parsed = urlsplit(value if "://" in value else "https://" + value)
+    has_protocol = "://" in value
+    if not has_protocol and re.search(r"\s", value):
+        raise UnsupportedSource(stage="route")
+    is_video_id = bool(re.fullmatch(r"(?:BV[A-Za-z0-9]+|av\d+)(?:[?#].*)?", value, re.I))
+    if not has_protocol and not is_video_id and not _valid_bare_host(value):
+        raise UnsupportedSource(stage="route")
+    normalized = value if has_protocol or is_video_id else "https://" + value
+    parsed = urlsplit(normalized)
     if re.search(r"(?:^|\b)BV[A-Za-z0-9]+\b|(?:^|\b)av\d+\b", value) or _host_is(parsed.hostname, "bilibili.com") or _host_is(parsed.hostname, "b23.tv") or _host_is(parsed.hostname, "bili2233.cn"):
         if not getattr(settings, "bilibili_enabled", False):
             raise PermissionDenied(source_type="bilibili", stage="route")
-        return Route(SourceType.BILIBILI, value)
+        return Route(SourceType.BILIBILI, normalized)
     if _host_is(parsed.hostname, "github.com"):
         parts = [part for part in parsed.path.split("/") if part]
         reserved = {"issues", "pull", "blob", "tree", "releases", "actions", "wiki"}
         if len(parts) == 2 and parts[0] and parts[1]:
             if not getattr(settings, "github_enabled", False):
                 raise PermissionDenied(source_type="github", stage="route")
-            return Route(SourceType.GITHUB, value)
+            return Route(SourceType.GITHUB, normalized)
         if not getattr(settings, "github_enabled", False):
             raise PermissionDenied(source_type="github", stage="route")
         if len(parts) < 2 or any(part.lower() in reserved for part in parts):
@@ -51,5 +80,5 @@ def route_target(target: str, settings: Any, *, trusted_stream_id: str = "") -> 
     if parsed.scheme in {"http", "https"}:
         if not getattr(settings, "web_enabled", False):
             raise PermissionDenied(source_type="web", stage="route")
-        return Route(SourceType.WEB, value)
+        return Route(SourceType.WEB, normalized)
     raise UnsupportedSource(stage="route")

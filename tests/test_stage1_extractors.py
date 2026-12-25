@@ -47,6 +47,14 @@ def test_router_priority_switches_and_targets():
     assert route_target("BV1AbC", settings).source_type is SourceType.BILIBILI
     assert route_target("https://github.com/acme/demo", settings).source_type is SourceType.GITHUB
     assert route_target("https://example.com/?q=bilibili.com", settings).source_type is SourceType.WEB
+    assert route_target("www.baidu.com", settings).target == "https://www.baidu.com"
+    assert route_target("docs.python.org/3/whatsnew/3.13.html", settings).target == "https://docs.python.org/3/whatsnew/3.13.html"
+    assert route_target("github.com/octocat/Hello-World", settings) == route_target("https://github.com/octocat/Hello-World", settings)
+    assert route_target("b23.tv/abc123", settings).target == "https://b23.tv/abc123"
+    with pytest.raises(UnsupportedSource):
+        route_target("你好世界", settings)
+    with pytest.raises(UnsupportedSource):
+        route_target("justwords", settings)
     with pytest.raises(UnsupportedSource):
         route_target("https://example.com/a https://example.com/b", settings)
     with pytest.raises(UnsupportedSource):

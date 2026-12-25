@@ -11,7 +11,7 @@ from io import BytesIO
 from http.cookies import SimpleCookie
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 
 class BiliLoginError(Exception):
@@ -248,13 +248,28 @@ class BiliQrLoginClient:
             if parsed.path.endswith("/crossDomain"):
                 if parsed.scheme not in {"http", "https"} or parsed.hostname not in {"passport.bilibili.com", "passport.biligame.com"} or parsed.username or parsed.password or parsed.port not in {None, 80, 443} or not query.get("ticket"):
                     raise BiliLoginError("B 站登录跳转地址无效")
-                async with session.get(url, allow_redirects=True) as response:
-                    for hop in (*response.history, response):
-                        for header in hop.headers.getall("Set-Cookie", []):
-                            cookies = SimpleCookie()
-                            cookies.load(header)
-                            for cookie in cookies.values():
-                                cred[{"SESSDATA": "sessdata", "DedeUserID": "dedeuserid"}.get(cookie.key, cookie.key)] = cookie.value
+                allowed_hosts = {"passport.bilibili.com", "passport.biligame.com", "www.bilibili.com", "bilibili.com"}
+                if parsed.hostname not in allowed_hosts:
+                    raise BiliLoginError("invalid cross-domain redirect host")
+                current_url = url
+                for _ in range(6):
+                    current = urlparse(current_url)
+                    if current.scheme not in {"http", "https"} or current.hostname not in allowed_hosts or current.username or current.password or current.port not in {None, 80, 443}:
+                        raise BiliLoginError("invalid cross-domain redirect")
+                    async with session.get(current_url, allow_redirects=False) as response:
+                        for hop in (*getattr(response, "history", ()), response):
+                            for header in hop.headers.getall("Set-Cookie", []):
+                                cookies = SimpleCookie()
+                                cookies.load(header)
+                                for cookie in cookies.values():
+                                    cred[{"SESSDATA": "sessdata", "DedeUserID": "dedeuserid"}.get(cookie.key, cookie.key)] = cookie.value
+                        location = response.headers.get("Location")
+                        status = int(getattr(response, "status", 200))
+                    if not location or status not in {301, 302, 303, 307, 308}:
+                        break
+                    current_url = urljoin(current_url, location)
+                else:
+                    raise BiliLoginError("too many cross-domain redirects")
             for cookie in session.cookie_jar:
                 cred[{"SESSDATA": "sessdata", "DedeUserID": "dedeuserid"}.get(cookie.key, cookie.key)] = cookie.value
             if not all(cred.get(key) for key in ("sessdata", "bili_jct", "dedeuserid")):
