@@ -164,8 +164,13 @@ class CardSettings(PluginConfigBase):
         json_schema_extra={"label": "卡片宽度（像素）"},
     )
     show_source: bool = Field(
-        default=True, description="在卡片上以纯文本显示公开原文链接和覆盖说明。",
-        json_schema_extra={"label": "显示来源说明"},
+        default=True, description="在图片卡片底部显示公开原文链接。",
+        json_schema_extra={"label": "卡片内显示来源链接"},
+    )
+    show_source_text: bool = Field(
+        default=True,
+        description="在发送消息末尾附带「来源：链接」文字；关闭后卡片模式仅发图片，纯文本模式也不附带来源行。",
+        json_schema_extra={"label": "消息末尾附带来源文字"},
     )
 
 

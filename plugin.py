@@ -34,7 +34,7 @@ COMMAND_PATTERN = r"^\s*/?省流(?:[^\S\r\n]+(?P<target>\S[^\r\n]*))?\s*$"
 HELP_TEXT = "用法：/省流 链接、BV/AV 编号，或 /省流 群聊；管理员可私聊 /省流 登录。"
 
 
-def format_summary(summary: SummaryResult) -> str:
+def format_summary(summary: SummaryResult, *, show_source: bool = True) -> str:
     lines = [summary.title, summary.overview]
     lines.extend(f"- {point}" for point in summary.key_points)
     if summary.action_items:
@@ -45,7 +45,7 @@ def format_summary(summary: SummaryResult) -> str:
         lines.extend(f"- {question}" for question in summary.open_questions)
     if summary.coverage_note:
         lines.append(f"覆盖说明：{summary.coverage_note}")
-    if summary.source_url:
+    if show_source and summary.source_url:
         lines.append(f"来源：{summary.source_url}")
     return "\n".join(lines)
 
@@ -147,7 +147,7 @@ class TldrPlugin(MaiBotPlugin):
 
     async def _send_summary(self, summary: SummaryResult, stream_id: str) -> tuple[bool, str]:
         settings = cast(TldrConfig, self.config)
-        text = format_summary(summary)
+        text = format_summary(summary, show_source=settings.card.show_source_text)
         if not settings.card.enabled:
             sent = await self.ctx.send.text(text, stream_id)
             return bool(sent), text if sent else ""
@@ -161,7 +161,7 @@ class TldrPlugin(MaiBotPlugin):
             image = None
         if image:
             segments: list[dict[str, str]] = [{"type": "image", "content": image}]
-            if settings.card.show_source and summary.source_url:
+            if settings.card.show_source_text and summary.source_url:
                 segments.append({"type": "text", "content": f"来源：{summary.source_url}"})
             try:
                 result = await self.ctx.send.hybrid(segments, stream_id, return_details=True)

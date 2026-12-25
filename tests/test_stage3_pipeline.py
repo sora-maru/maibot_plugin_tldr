@@ -9,8 +9,8 @@ import pytest
 from maibot_sdk import CONFIG_RELOAD_SCOPE_SELF
 from maibot_sdk.context import PluginContext
 
-from config import TldrConfig
-from plugin import HELP_TEXT, create_plugin
+from config import CardSettings, TldrConfig
+from plugin import HELP_TEXT, create_plugin, format_summary
 from tldr_core.errors import SourceUnavailable
 from tldr_core.auto_link import extract_auto_link_target
 from tldr_core.models import ExtractedContent, SourceType, SummaryResult
@@ -73,6 +73,48 @@ def test_command_help_and_card_fallbacks():
         with patch.object(plugin, "_run", AsyncMock(return_value=summary())):
             assert await plugin.handle_tldr(stream_id="s4", matched_groups={"target": "https://example.com"}) == (False, "", 0)
         send_text.assert_not_awaited()
+
+    run(exercise())
+
+
+def test_source_text_setting_defaults_and_formatting():
+    assert CardSettings().show_source_text is True
+    field = CardSettings.model_fields["show_source_text"]
+    assert field.json_schema_extra["label"] == "消息末尾附带来源文字"
+    assert "来源：https://example.com" in format_summary(summary())
+    assert "来源：" not in format_summary(summary(), show_source=False)
+
+
+@pytest.mark.parametrize("show_source_text", [False, True])
+@pytest.mark.parametrize("show_source", [False, True])
+@pytest.mark.parametrize("mode", ["card", "text", "render_fallback", "send_fallback"])
+def test_source_text_setting_controls_output(show_source_text, show_source, mode):
+    async def exercise():
+        plugin, _, send_text, send_hybrid, render = setup_plugin()
+        config = plugin.get_default_config()
+        config["card"].update(
+            enabled=mode != "text", show_source=show_source, show_source_text=show_source_text,
+        )
+        plugin.set_plugin_config(config)
+        render.return_value = None if mode == "render_fallback" else "base64"
+        if mode == "send_fallback":
+            send_hybrid.return_value = {"sent": False}
+        with patch.object(type(plugin._renderer), "render_png", render):
+            sent, reply = await plugin._send_summary(summary(), "s")
+        expected_text = format_summary(summary(), show_source=show_source_text)
+        assert (sent, reply) == (True, expected_text)
+        if mode != "text":
+            assert render.await_args.kwargs["show_source"] is show_source
+        if mode in {"card", "send_fallback"}:
+            segments = [{"type": "image", "content": "base64"}]
+            if show_source_text:
+                segments.append({"type": "text", "content": "来源：https://example.com"})
+            send_hybrid.assert_awaited_once_with(segments, "s", return_details=True)
+        if mode == "card":
+            send_text.assert_not_awaited()
+        else:
+            send_text.assert_awaited_once_with(expected_text, "s")
+            assert ("来源：" in expected_text) is show_source_text
 
     run(exercise())
 
