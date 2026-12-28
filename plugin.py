@@ -230,8 +230,10 @@ class TldrPlugin(MaiBotPlugin):
             return False, "", 0
         group_id = str(kwargs.get("group_id") or "")
         raw_text = str(kwargs.get("text") or "")
+        message = kwargs.get("message")
+        if not isinstance(message, dict):
+            message = {}
         if group_id and not raw_text.lstrip().startswith("/"):
-            message = kwargs.get("message") if isinstance(kwargs.get("message"), dict) else {}
             raw_message = message.get("raw_message", kwargs.get("raw_message", ""))
             mentioned = bool(message.get("is_at") or message.get("is_mentioned") or kwargs.get("is_at") or kwargs.get("is_mentioned") or raw_text.lstrip().startswith("@"))
             if isinstance(raw_message, str):
@@ -285,7 +287,11 @@ class TldrPlugin(MaiBotPlugin):
             return bool(sent), HELP_TEXT if sent else "", 2 if sent else 0
         try:
             summary = await self._run(target, stream_id)
-            account_id = str(kwargs.get("account_id") or "")
+            message_info = message.get("message_info")
+            account_id = str(
+                kwargs.get("account_id") or message.get("account_id")
+                or (message_info.get("account_id") if isinstance(message_info, dict) else "") or ""
+            )
             sent, reply = await self._send_summary(summary, stream_id, account_id=account_id)
             return (True, reply, 2) if sent else (False, "", 0)
         except RateLimited:

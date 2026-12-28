@@ -145,7 +145,7 @@ class XiaoheiheExtractor(BaseExtractor):
         link_id = ""
         if parsed.scheme in ("http", "https") and parsed.username is None:
             if host in ("xiaoheihe.cn", "www.xiaoheihe.cn", "m.xiaoheihe.cn"):
-                match = re.fullmatch(r"/(?:app/)?bbs/link/([A-Za-z0-9]+)", path)
+                match = re.fullmatch(r"/(?:app/)?bbs/link/([^/]+)", path)
                 if match:
                     link_id = match[1]
             elif host == "api.xiaoheihe.cn":
@@ -155,7 +155,7 @@ class XiaoheiheExtractor(BaseExtractor):
                         link_id = values[0]
                 elif path.startswith("/maxnews/app/share/detail/"):
                     link_id = path.removeprefix("/maxnews/app/share/detail/")
-        if not re.fullmatch(r"[A-Za-z0-9]+", link_id):
+        if not re.fullmatch(r"[0-9a-fA-F]{5,}", link_id):
             raise UnsupportedSource(source_type="xiaoheihe", stage="route")
         return link_id, f"https://www.xiaoheihe.cn/app/bbs/link/{link_id}"
 
@@ -198,7 +198,8 @@ class XiaoheiheExtractor(BaseExtractor):
         comments = []
         if isinstance(data, str):
             soup = BeautifulSoup(data, "html.parser")
-            title = _text(soup.select_one(".article-header .title .text")) or _text(soup.title)
+            post_title = _text(soup.select_one(".article-header .title .text, .post-box .title .text"))
+            title = post_title or _text(soup.title)
             if title == "小黑盒" or re.fullmatch(r"小黑盒\s*[-–—|].*游戏玩家社区", title):
                 title = ""
             author = _text(soup.select_one(".user-name"))
@@ -206,7 +207,12 @@ class XiaoheiheExtractor(BaseExtractor):
             if author and level:
                 author += f"（{level}）"
             topics = [_text(node) for node in soup.select(".topic-wrapper .topic-name")]
-            body = _article(soup.select_one("#post-content") or soup.select_one(".article-content"))
+            content = soup.select_one("#post-content") or soup.select_one(".article-content")
+            if not content and not soup.select_one(".post-box, .article-header"):
+                raise InsufficientContent(source_type="xiaoheihe", stage="extract")
+            body = _article(content)
+            if not body and not (title and (post_title or soup.select_one(".post-box img, #post-content img, .article-content img"))):
+                raise InsufficientContent(source_type="xiaoheihe", stage="extract")
         else:
             link = data.get("link")
             if not isinstance(link, dict):
@@ -220,8 +226,8 @@ class XiaoheiheExtractor(BaseExtractor):
             if isinstance(video, dict):
                 body = "\n".join(filter(None, (body, _blocks({**video, "type": "video"}))))
             comments = _comments(data.get("comments"))
-        if not title and not body:
-            raise InsufficientContent(source_type="xiaoheihe", stage="extract")
+            if not body and not comments:
+                raise InsufficientContent(source_type="xiaoheihe", stage="extract")
         lines = []
         if author:
             lines.append(f"作者：{author}")

@@ -14,7 +14,7 @@ from tldr_core.models import SourceType, SummaryResult
 SUMMARY = SummaryResult(
     source_type=SourceType.XIAOHEIHE, title="游戏更新", overview="新版本上线。" * 40,
     key_points=("新增地图", "平衡性调整"), action_items=("更新游戏",), open_questions=("开放时间",),
-    coverage_note="仅正文", source_url="https://www.xiaoheihe.cn/app/bbs/link/123",
+    coverage_note="仅正文", source_url="https://www.xiaoheihe.cn/app/bbs/link/12345",
 )
 
 
@@ -45,6 +45,20 @@ def test_command_forward_nodes(show_source, result):
     send.forward.assert_awaited_once_with(nodes, "group", return_details=True, processed_plain_text="[省流转发] 游戏更新")
     send.text.assert_not_awaited()
     assert "\n".join(parts) == text
+
+
+@pytest.mark.parametrize("kwargs, expected", [
+    ({"message": {"account_id": "42", "message_info": {"account_id": "99"}}}, "42"),
+    ({"message": {"message_info": {"account_id": "42"}}}, "42"),
+    ({"account_id": "42", "message": {"account_id": "99"}}, "42"),
+    ({"message": {"message_info": None}}, ""),
+])
+def test_command_forward_host_account(kwargs, expected):
+    plugin, send = setup_plugin()
+    plugin._run = AsyncMock(return_value=SUMMARY)
+    asyncio.run(plugin.handle_tldr(stream_id="group", matched_groups={"target": SUMMARY.source_url}, **kwargs))
+    send.forward.assert_awaited_once()
+    assert {node["user_id"] for node in send.forward.await_args.args[0]} == {expected}
 
 
 @pytest.mark.parametrize("options", [{"forward_long_text": False}, {"forward_threshold_chars": len(format_summary(SUMMARY))},

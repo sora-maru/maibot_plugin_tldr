@@ -41,7 +41,7 @@ def test_hkey_v2():
     "www.xiaoheihe.cn/bbs/link/201399520#comments", "api.xiaoheihe.cn/maxnews/app/share/detail/201399520",
     "api.xiaoheihe.cn/bbs/app/link/web/view?link_id=201399520",
 ])
-@pytest.mark.parametrize("link_id", ["201399520", "a901BCf", "BV1234"])
+@pytest.mark.parametrize("link_id", ["201399520", "a901BCf", "12345"])
 def test_post_routes(target, link_id):
     target = target.replace("201399520", link_id)
     route = route_target(target, SourceSettings(web_enabled=False))
@@ -53,6 +53,9 @@ def test_post_routes(target, link_id):
 @pytest.mark.parametrize("target", [
     "www.xiaoheihe.cn/app/bbs/home", POST + "-wrong", POST + "/extra", SHARE + "&link_id=2",
     "https://api.xiaoheihe.cn/bbs/app/link/web/view", "www.xiaoheihe.cn/?link_id=2",
+    POST.replace("201399520", "latest"), POST.replace("201399520", "BV1234"),
+    SHARE.replace("201399520", "BV1234"), SHARE.replace("201399520", "a12f"),
+    "api.xiaoheihe.cn/maxnews/app/share/detail/1234",
 ])
 def test_route_errors(target):
     for enabled, error in [(True, UnsupportedSource), (False, PermissionDenied)]:
@@ -91,12 +94,24 @@ def test_anonymous_view():
     assert content.text.splitlines() == ["作者：盒友（Lv.8）", "社区：单机、攻略区", "准备", "收集素材", "配图说明：地图", "升级", "注意"]
 
 
-def test_short_post_and_empty_shell():
+def test_short_post_and_image_post():
     assert extract(lambda url: {"body": SHORT}).text == "今天开测了！"
-    assert extract(lambda url: {"body": "<title>标题短帖</title>"}).title == "标题短帖"
+    short = '<div class="article-header"><div class="title"><span class="text">标题短帖</span></div></div>'
+    assert extract(lambda url: {"body": short}).text == "标题短帖"
+    image = '<title>游戏截图</title><div class="post-box"><div id="post-content"><img src="pic.jpg"></div></div>'
+    assert extract(lambda url: {"body": image}).title == "游戏截图"
+
+
+@pytest.mark.parametrize("page", [
+    '<title>小黑盒 - 八千万游戏玩家社区</title><div class="user-name">作者</div>',
+    '<title>Loading</title><div id="app"></div>',
+    '<title>标题短帖</title>',
+    '<title>Loading</title><div class="article-content">[cube_smile]</div>',
+])
+def test_empty_shell(page):
     with pytest.raises(InsufficientContent) as caught:
-        extract(lambda url: {"body": '<title>小黑盒 - 八千万游戏玩家社区</title><div class="user-name">作者</div>'})
-    assert caught.value.stage == "extract"
+        extract(lambda url: {"body": page})
+    assert caught.value.log_fields() == {"source_type": "xiaoheihe", "stage": "extract"}
 
 
 @pytest.mark.parametrize("status, error", [(200, SourceUnavailable), (401, PermissionDenied), (403, PermissionDenied),
@@ -137,6 +152,20 @@ def test_tree_failure_falls_back_without_cookie(failed):
     first, second = fetcher.await_args_list
     assert urlsplit(first.args[0]).path == TREE and first.kwargs["headers"]["Cookie"] == "x_xhh_tokenid=test-token"
     assert urlsplit(second.args[0]).path == VIEW and "Cookie" not in second.kwargs["headers"]
+
+
+def test_title_only_tree_falls_back_to_public_body():
+    tree = {"status": "ok", "result": {"link": {"title": "仅有标题"}, "comments": []}}
+    fetcher = AsyncMock(side_effect=[{"json": tree}, {"body": SHORT}])
+    assert extract(fetcher, "test-token").text == "今天开测了！"
+    assert [urlsplit(call.args[0]).path for call in fetcher.await_args_list] == [TREE, VIEW]
+
+
+def test_tree_with_comments_without_body():
+    tree = {"status": "ok", "result": {"link": {"title": "新作"}, "comments": [{"text": "值得期待"}]}}
+    fetcher = AsyncMock(return_value={"json": tree})
+    assert "值得期待" in extract(fetcher, "test-token").text
+    fetcher.assert_awaited_once()
 
 
 def test_failed_requests_do_not_expose_token():
