@@ -77,6 +77,25 @@ def test_module_article(url, logged_in):
     assert all(part in result.text for part in ("图文作者", "正文}#话题#", "图注", "print()", "引用", "列表内容", "点赞：123", "评论：3"))
 
 
+@pytest.mark.parametrize("url", [COLUMN, OPUS])
+@pytest.mark.parametrize("typed", [True, False])
+def test_protobuf_modules_with_null_siblings(url, typed):
+    empty = dict.fromkeys(("module_title", "module_author", "module_content", "module_stat"))
+    modules = []
+    for kind, payload in (
+        ("title", {"text": "真实图文"}), ("author", {"name": "图文作者"}),
+        ("content", {"paragraphs": [{"text": {"nodes": [{"word": {"words": "正文段落"}}]}}]}),
+        ("stat", {"like": {"count": 12}}), ("title", None), ("author", None), ("stat", None),
+    ):
+        module = {**empty, f"module_{kind}": payload}
+        if typed:
+            module["module_type"] = f"MODULE_TYPE_{kind.upper()}"
+        modules.append(module)
+    result, calls = extract(url, SPI, state(detail={"modules": modules}))
+    assert len(calls) == 2 and result.title == "真实图文"
+    assert all(part in result.text for part in ("图文作者", "正文段落", "点赞：12"))
+
+
 def test_legacy_and_dynamic_to_full_article():
     entry = dict(item("ARTICLE"), rid_str="456")
     result, calls = extract(DYNAMIC, SPI, detail(entry), state(readInfo={
@@ -123,8 +142,9 @@ def test_draw_and_article_excerpt():
         assert result.partial == (kind == "ARTICLE")
         assert calls[1].kwargs["headers"]["Cookie"] == "buvid3=device3; buvid4=device4"
         headers = calls[1].kwargs["headers"]
-        assert "Chrome/" in headers["User-Agent"] and headers["Referer"] == "https://www.bilibili.com/"
-        assert headers["Accept-Language"] == "zh-CN,zh;q=0.9" and headers["Accept"] == "application/json"
+        assert "Chrome/131.0.0.0 " in headers["User-Agent"] and headers["Referer"] == "https://www.bilibili.com/"
+        assert headers["Accept-Language"] == "zh-CN,zh;q=0.9"
+        assert headers["Accept"] == "application/json, text/plain, */*"
 
 
 def test_concurrent_buvid_initialization_and_retry():

@@ -62,22 +62,24 @@ def _article_fields(state: dict) -> tuple[str, dict, str, str]:
         if not isinstance(module, dict):
             continue
         kind = str(module.get("module_type", "")).removeprefix("MODULE_TYPE_").lower()
-        if kind == "title" or "module_title" in module:
-            title = _paragraph(module.get("module_title") or module.get("title"))
-        elif kind == "author" or "module_author" in module:
-            author = mapping(module.get("module_author") or module.get("author"))
-        elif kind == "content" or "module_content" in module:
+        if kind not in {"title", "author", "content", "stat"}:
+            kind = next((name for name in ("title", "author", "content", "stat") if module.get(f"module_{name}")), "")
+        if kind == "title":
+            title = _paragraph(module.get("module_title") or module.get("title")).strip() or title
+        elif kind == "author":
+            author = mapping(module.get("module_author") or module.get("author")) or author
+        elif kind == "content":
             content = module.get("module_content") or module.get("content") or module
             paragraphs.append(_paragraph(mapping(content).get("paragraphs")))
-        elif kind == "stat" or "module_stat" in module:
-            stats = _stats(module.get("module_stat") or module.get("stat"))
+        elif kind == "stat":
+            stats = _stats(module.get("module_stat") or module.get("stat")) or stats
     body = clean("\n".join(paragraphs))
     legacy = mapping(state.get("readInfo"))
     if legacy and not re.search(r"\w", body.replace("[图片]", "")):
         title = legacy.get("title") or title
         author = mapping(legacy.get("author")) or author
         body = plain_text(str(legacy.get("content") or ""))
-        stats = _stats(legacy.get("stats"))
+        stats = _stats(legacy.get("stats")) or stats
     return title, author, body, stats
 
 
@@ -158,7 +160,7 @@ class BilibiliExtractor(BaseExtractor):
         return data
 
     async def _api(self, url: str, cred=None, *, cookie=True) -> dict[str, Any]:
-        headers = {**self._headers, "Accept": "application/json"}
+        headers = {**self._headers, "Accept": "application/json, text/plain, */*"}
         if cookie and urlsplit(url).netloc == "api.bilibili.com" and urlsplit(url).scheme == "https":
             value = build_cookie_header(cred, fallback_buvid3=self._buvid[0], fallback_buvid4=self._buvid[1])
             if value:

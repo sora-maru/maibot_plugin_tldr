@@ -237,6 +237,39 @@ def test_aiohttp_connector_and_timeout(monkeypatch, builtin, version):
     assert timeout.total == timeout.connect == timeout.sock_connect == timeout.sock_read == 7
 
 
+@pytest.mark.parametrize("addresses,ordered", [
+    (["14.215.182.28", "1.1.1.1", "240e:ff:e020:9b0:0:ff:b0c3:d627", "2001::1"],
+     ["14.215.182.28", "240e:ff:e020:9b0:0:ff:b0c3:d627", "1.1.1.1"]),
+    (["2606:4700:4700::1111", "1.1.1.1"], ["2606:4700:4700::1111", "1.1.1.1"]),
+    (["14.215.182.28", "1.1.1.1"], ["14.215.182.28", "1.1.1.1"]),
+])
+def test_direct_read_timeout_rotates_validated_addresses(monkeypatch, addresses, ordered):
+    resolver = AsyncMock(return_value=addresses)
+    connector = Mock()
+    session = MagicMock()
+    request = MagicMock()
+    session.return_value.__aenter__.return_value.get = request
+    attempts = []
+
+    async def read_chunks(size):
+        if len(attempts) == 1:
+            raise asyncio.TimeoutError()
+        yield b"ok"
+
+    async def connect():
+        records = await connector.call_args.kwargs["resolver"].resolve("tieba.baidu.com", 443)
+        attempts.append([record["host"] for record in records])
+        return SimpleNamespace(status=200, headers={}, content=SimpleNamespace(iter_chunked=read_chunks))
+
+    request.return_value.__aenter__.side_effect = connect
+    monkeypatch.setattr(aiohttp, "TCPConnector", connector)
+    monkeypatch.setattr(aiohttp, "ClientSession", session)
+    client = SafeHttpClient(resolver=resolver, retry_count=1)
+    assert asyncio.run(client.fetch("https://tieba.baidu.com/"))["body"] == b"ok"
+    assert resolver.await_count == 2
+    assert attempts == [ordered, ordered[1:] + ordered[:1]]
+
+
 def test_pipeline_shares_client_and_reloads_network():
     settings = TldrConfig(network={"proxy_url": PROXY, "timeout_seconds": 9, "retry_count": 1})
     pipeline = TldrPipeline(settings)

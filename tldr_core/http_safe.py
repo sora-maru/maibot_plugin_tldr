@@ -5,6 +5,7 @@ import inspect
 import ipaddress
 import socket
 import zlib
+from itertools import zip_longest
 from typing import Any, Awaitable, Callable
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
@@ -102,6 +103,19 @@ async def resolve_public(host: str, port: int, *, allow_proxy_fallback: bool = F
     return _filter_public_addresses(addresses, allow_proxy_fallback=allow_proxy_fallback)
 
 
+def _retry_addresses(values: list[str], attempt: int) -> list[str]:
+    if len(values) < 2:
+        return values
+    first_is_ipv6 = ":" in values[0]
+    primary, alternate = [], []
+    for address in values:
+        family = primary if (":" in address) == first_is_ipv6 else alternate
+        family.append(address)
+    ordered = [address for pair in zip_longest(primary, alternate) for address in pair if address is not None]
+    shift = attempt % len(ordered)
+    return ordered[shift:] + ordered[:shift]
+
+
 def _decompress_limited(raw: bytes, encoding: str, maximum: int) -> bytes:
     encoding = encoding.strip().lower().split(";", 1)[0]
     if not encoding or encoding == "identity":
@@ -197,7 +211,7 @@ class SafeHttpClient:
         proxy_url = self.proxy_url
         use_proxy = bool(proxy_url and proxy_hosts.get(host))
         total_attempts = 1 + max(0, int(self.retry_count))
-        for _ in range(total_attempts):
+        for attempt in range(total_attempts):
             if use_proxy:
                 _validate_proxy_target(url)
             proxy = proxy_url if use_proxy else None
@@ -207,7 +221,7 @@ class SafeHttpClient:
                         self._call_fetcher(url, headers, proxy), timeout=self.timeout_seconds,
                     )
                 else:
-                    response = await self._aiohttp_fetch(url, headers, proxy, response_limit)
+                    response = await self._aiohttp_fetch(url, headers, proxy, response_limit, attempt)
             except (TldrError, asyncio.CancelledError):
                 raise
             except (TimeoutError, asyncio.TimeoutError, aiohttp.ServerTimeoutError):
@@ -285,21 +299,18 @@ class SafeHttpClient:
         return result
 
     async def _aiohttp_fetch(
-        self, url: str, headers: dict[str, str] | None, proxy: str | None, response_limit: int,
+        self, url: str, headers: dict[str, str] | None, proxy: str | None, response_limit: int, attempt: int = 0,
     ) -> dict[str, Any]:
         import aiohttp
-
-        addresses: dict[str, list[str]] = {}
 
         class Resolver(aiohttp.abc.AbstractResolver):
             async def resolve(self, host: str, port: int = 0, family: int = socket.AF_UNSPEC) -> list[dict[str, Any]]:
                 values = await self_outer._resolve_direct(host, port)
-                addresses[host] = values
                 return [
                     {"hostname": host, "host": value, "port": port,
                      "family": socket.AF_INET6 if ":" in value else socket.AF_INET,
                      "proto": socket.IPPROTO_TCP, "flags": socket.AI_NUMERICHOST}
-                    for value in values
+                    for value in _retry_addresses(values, attempt)
                 ]
 
             async def close(self) -> None:
