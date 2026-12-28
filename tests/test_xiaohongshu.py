@@ -238,7 +238,7 @@ def test_qq_card_and_trigger():
         settings = TldrConfig(trigger={"auto_link_xiaohongshu": enabled, "auto_link_web": False})
         asyncio.run(plugin._auto_link_worker(message, settings, {}, "user", "bot"))
         assert plugin._run.await_count == int(enabled)
-    plugin._run.assert_awaited_once_with(SHARE, "group")
+    plugin._run.assert_awaited_once_with(SHARE, "group", group_id="", mode="auto")
     plugin._send_summary.assert_awaited_once_with("摘要", "group", account_id="bot")
 
 

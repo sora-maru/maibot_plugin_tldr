@@ -33,6 +33,12 @@ class TldrError(Exception):
         Exception.__init__(self, self.user_message)
     @property
     def user_message(self) -> str:
+        if self.code is ErrorCode.RATE_LIMITED and self.stage != "cooldown":
+            return "目标平台触发频率限制或风控验证，请稍后再试；若该平台支持可选 Cookie，可在插件配置中补充。"
+        if self.code is ErrorCode.PERMISSION_DENIED and self.stage == "fetch" and self.source_type in {
+            "nga", "xiaohongshu", "weibo", "bilibili", "xiaoheihe",
+        }:
+            return "该内容需要登录或更高权限，可在插件配置中补充对应登录状态或 Cookie 后重试。"
         return _MESSAGES[self.code]
     def log_fields(self) -> dict[str, Any]:
         return {k: v for k, v in {"source_type": self.source_type, "stage": self.stage, "status_code": self.status_code, "duration_ms": self.duration_ms}.items() if v is not None}

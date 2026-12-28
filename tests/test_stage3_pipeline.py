@@ -305,6 +305,8 @@ def test_auto_link_guards_nested_session_and_empty_message_id():
         await plugin.tldr_auto_link({"message_id": "", "processed_plain_text": "https://example.com/2", "group_info": {"group_id": "g1"}})
         await asyncio.sleep(0)
         assert ctx.chat.open_session.await_count == 2
+        plugin._run.assert_awaited_with("https://example.com", "opened-s", group_id="g1", mode="auto")
+        assert plugin._run.await_count == 2
         await plugin.on_unload()
 
     run(exercise())

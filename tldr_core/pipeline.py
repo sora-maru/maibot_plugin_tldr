@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
-from typing import Any
+from typing import Any, Literal
 
 from .cache import MemoryCache
 from .errors import RateLimited, UnsupportedSource
@@ -15,6 +15,8 @@ from .http_safe import SafeHttpClient
 from .models import ExtractedContent, SourceType, SummaryResult
 from .router import Route, route_target
 from .summarizer import Summarizer
+
+SummaryMode = Literal["manual", "auto"]
 
 
 def _network_options(settings: Any) -> dict[str, Any]:
@@ -146,7 +148,18 @@ class TldrPipeline:
             route_key = f"{route_key}:{credential_fingerprint(credential, source)}"
         return route_key
 
-    async def _compute(self, ctx: Any, route: Route, generation: int, group_id: str = "") -> SummaryResult:
+    def _chunk_limit(self, mode: SummaryMode) -> int:
+        summary = self.settings.summary
+        return min(summary.max_chunks, summary.auto_max_chunks) if mode == "auto" else summary.max_chunks
+
+    async def summarize_text(self, ctx: Any, *, title: str, text: str, source_key: str) -> SummaryResult:
+        content = ExtractedContent(source_type=SourceType.CHAT, source_key=source_key, title=title, text=text)
+        async with self._semaphore:
+            return await Summarizer(self.settings.summary).summarize(ctx, content)
+
+    async def _compute(
+        self, ctx: Any, route: Route, generation: int, group_id: str = "", mode: SummaryMode = "manual",
+    ) -> SummaryResult:
         async with self._semaphore:
             request = ExtractionRequest(
                 target=route.target,
@@ -156,19 +169,23 @@ class TldrPipeline:
                 window_minutes=self.settings.sources.chat_window_minutes,
             )
             route_key = self._cache_route_key(ctx, route)
+            limit = self._chunk_limit(mode)
+            summary_settings = self.settings.summary.model_copy(update={"max_chunks": limit})
             content: ExtractedContent = await self._extractor(route).extract(ctx, request)
-            summary = await Summarizer(self.settings.summary).summarize(ctx, content)
+            summary = await Summarizer(summary_settings).summarize(ctx, content)
         if route.source_type is not SourceType.CHAT and generation == self.config_generation and route_key == self._cache_route_key(ctx, route):
             self.cache.put(
-                (route_key, generation),
+                (f"{route_key}:c{limit}", generation),
                 summary,
                 ttl_seconds=self.settings.trigger.cache_ttl_seconds,
             )
         return summary
 
-    async def process(self, ctx: Any, target: str, stream_id: str, *, group_id: str = "") -> SummaryResult:
+    async def process(
+        self, ctx: Any, target: str, stream_id: str, *, group_id: str = "", mode: SummaryMode = "manual",
+    ) -> SummaryResult:
         route = self._route(target, stream_id, group_id=group_id)
-        route_key = self._cache_route_key(ctx, route)
+        route_key = f"{self._cache_route_key(ctx, route)}:c{self._chunk_limit(mode)}"
         cooldown_key = (stream_id, route_key)
         cooldown_seconds = self.settings.trigger.cooldown_seconds
         if cooldown_seconds > 0 and not self.cooldowns.remember_once(
@@ -183,7 +200,7 @@ class TldrPipeline:
         key = (route_key, generation)
         task = self.inflight.get(key)
         if task is None:
-            task = asyncio.create_task(self._compute(ctx, route, generation, group_id))
+            task = asyncio.create_task(self._compute(ctx, route, generation, group_id, mode))
             self.inflight[key] = task
 
             def cleanup(done: asyncio.Task[SummaryResult]) -> None:

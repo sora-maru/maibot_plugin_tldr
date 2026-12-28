@@ -45,7 +45,7 @@ def test_source_controls_and_share_links(source, label, url):
         settings = TldrConfig(trigger={trigger: enabled, "auto_link_web": False})
         asyncio.run(plugin._auto_link_worker(message, settings, {}, "user", "bot"))
         assert plugin._run.await_count == int(enabled)
-    plugin._run.assert_awaited_once_with(url, "group")
+    plugin._run.assert_awaited_once_with(url, "group", group_id="", mode="auto")
     sections = plugin.get_webui_config_schema()["sections"]
     if label:
         assert sections["sources"]["fields"][switch]["label"] == "启用" + label

@@ -182,7 +182,10 @@ class Summarizer:
                 failed += 1
         if not mapped:
             raise ModelFailed(source_type="model", stage="map")
-        covered_note = f"部分内容块摘要失败（已覆盖 {len(mapped)}/{len(plan.chunks)} 块）" if failed or plan.truncated else ""
+        notes = ["内容已按预算截断"] if plan.truncated else []
+        if failed:
+            notes.append(f"部分内容块摘要失败（已覆盖 {len(mapped)}/{len(plan.chunks)} 块）")
+        covered_note = "；".join(notes)
         try:
             reduced = await self._reduce_values(ctx, base, mapped, 0)
         except ModelFailed as exc:

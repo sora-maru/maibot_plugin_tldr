@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
+from pathlib import Path
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 from maibot_sdk import CONFIG_RELOAD_SCOPE_SELF, Command, HookHandler, MaiBotPlugin, Tool
 from maibot_sdk.types import HookMode, ToolParameterInfo, ToolParamType
@@ -11,27 +14,59 @@ from maibot_sdk.types import HookMode, ToolParameterInfo, ToolParamType
 if __package__:
     from .config import TldrConfig
     from .tldr_core.cache import MemoryCache
-    from .tldr_core.errors import RateLimited, TldrError
+    from .tldr_core.errors import RateLimited, TldrError, UnsupportedSource
     from .tldr_core.models import SummaryResult
-    from .tldr_core.pipeline import TldrPipeline
-    from .tldr_core.auto_link import extract_auto_link_target
+    from .tldr_core.pipeline import SummaryMode, TldrPipeline
+    from .tldr_core.extractors import ChatExtractor
+    from .tldr_core.auto_link import extract_auto_link_target, ignored_domains, quoted_target, reply_id
     from .tldr_core.models import SourceType
     from .tldr_core.router import route_target
     from .tldr_core.bili_auth import BiliCredentialStore, BiliLoginError, BiliQrLoginClient, resolve_bilibili_credential
 else:
     from config import TldrConfig
     from tldr_core.cache import MemoryCache
-    from tldr_core.errors import RateLimited, TldrError
+    from tldr_core.errors import RateLimited, TldrError, UnsupportedSource
     from tldr_core.models import SummaryResult
-    from tldr_core.pipeline import TldrPipeline
-    from tldr_core.auto_link import extract_auto_link_target
+    from tldr_core.pipeline import SummaryMode, TldrPipeline
+    from tldr_core.extractors import ChatExtractor
+    from tldr_core.auto_link import extract_auto_link_target, ignored_domains, quoted_target, reply_id
     from tldr_core.models import SourceType
     from tldr_core.router import route_target
     from tldr_core.bili_auth import BiliCredentialStore, BiliLoginError, BiliQrLoginClient, resolve_bilibili_credential
 
 
 COMMAND_PATTERN = r"^\s*/?省流(?:[^\S\r\n]+(?P<target>\S[^\r\n]*))?\s*$"
-HELP_TEXT = "用法：/省流 链接、BV/AV 视频编号、cv 专栏编号，或 /省流 群聊；管理员可私聊 /省流 登录。"
+HELP_TEXT = "用法：/省流 链接、BV/AV 视频编号、cv 专栏编号，或 /省流 群聊；也可回复包含链接或长文的消息并发送 /省流。管理员可私聊 /省流 登录 或 /省流 状态。"
+QUOTE_MISSING = "未在近期消息中找到被引用内容，或引用消息不包含可省流的链接或长文本。"
+HISTORY_UNAVAILABLE = "无法读取历史消息，请稍后再试或直接发送 /省流 链接。"
+
+
+def _version() -> str:
+    try:
+        version = json.loads(Path(__file__).with_name("_manifest.json").read_text(encoding="utf-8"))["version"]
+        if isinstance(version, str) and re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", version):
+            return version
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return "0.1.8"
+
+
+def _proxy_status(proxy: str) -> str:
+    if not proxy.strip():
+        return "未配置（直连）"
+    try:
+        parsed = urlsplit(proxy)
+        host = parsed.hostname or ""
+        if "@" in parsed.path + parsed.query + parsed.fragment:
+            return "已配置"
+        if parsed.scheme not in {"http", "https"} or not re.fullmatch(r"[a-zA-Z0-9.:-]+", host):
+            return "已配置"
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError:
+        return "已配置"
+    if ":" in host:
+        host = f"[{host}]"
+    return f"已配置（{parsed.scheme}://{host}:{port}）"
 
 
 def _summary_sections(summary: SummaryResult, show_source: bool) -> list[str]:
@@ -79,6 +114,7 @@ class TldrPlugin(MaiBotPlugin):
         self.pipeline: TldrPipeline | None = None
         self._auto_tasks: set[asyncio.Task[Any]] = set()
         self._auto_seen: MemoryCache[bool] = MemoryCache(max_entries=512)
+        self._auto_group_cooldown: MemoryCache[bool] = MemoryCache(max_entries=512)
         self._login_lock = asyncio.Lock()
         self._login_task: asyncio.Task[Any] | None = None
 
@@ -106,26 +142,115 @@ class TldrPlugin(MaiBotPlugin):
             self._login_task.cancel()
             await asyncio.gather(self._login_task, return_exceptions=True)
         self._auto_seen.clear()
+        self._auto_group_cooldown.clear()
         if self.pipeline is not None:
             self.pipeline.cancel()
         self.cache.clear()
 
     async def on_config_update(self, scope: str, config_data: dict[str, object], version: str) -> None:
         if scope == CONFIG_RELOAD_SCOPE_SELF:
+            self._auto_group_cooldown.clear()
             pipeline = self._get_pipeline()
             pipeline.config_generation += 1
             pipeline.clear()
             self.cache.clear()
             self.ctx.logger.info("省流助手配置已更新：版本 %s", version)
 
-    async def _run(self, target: str, stream_id: str, *, group_id: str = "") -> SummaryResult:
-        return await self._get_pipeline().process(self.ctx, target, stream_id, group_id=group_id)
+    async def _run(
+        self, target: str, stream_id: str, *, group_id: str = "", mode: SummaryMode = "manual",
+    ) -> SummaryResult:
+        return await self._get_pipeline().process(self.ctx, target, stream_id, group_id=group_id, mode=mode)
+
+    async def _reply(self, text: str, stream_id: str) -> tuple[bool, str, int]:
+        sent = await self.ctx.send.text(text, stream_id)
+        return (True, text, 2) if sent else (False, "", 0)
+
+    async def _summarize_quote(self, stream_id: str, group_id: str, reply_to: str) -> SummaryResult | str:
+        get_recent = getattr(getattr(self.ctx, "message", None), "get_recent", None)
+        if not callable(get_recent):
+            return HISTORY_UNAVAILABLE
+        try:
+            recent = await get_recent(stream_id, 50)
+        except Exception:
+            return HISTORY_UNAVAILABLE
+        if not isinstance(recent, list):
+            return HISTORY_UNAVAILABLE
+        for quoted in recent:
+            if not isinstance(quoted, dict):
+                continue
+            info = quoted.get("message_info")
+            nested_id = info.get("message_id") if isinstance(info, dict) else None
+            ids = (quoted.get("message_id"), nested_id)
+            if not any(str(value).strip() == reply_to for value in ids if value is not None):
+                continue
+            text = ChatExtractor._text(quoted)
+            if not text:
+                for key in ("text", "message", "raw_message"):
+                    if isinstance(quoted.get(key), str) and quoted[key].strip():
+                        text = quoted[key].strip()
+                        break
+            target = quoted_target(quoted, text)
+            if target:
+                try:
+                    return await self._run(target, stream_id, group_id=group_id)
+                except UnsupportedSource as err:
+                    if err.stage != "route":
+                        raise
+            try:
+                redacted = ChatExtractor._redact(text).strip()
+            except ValueError:
+                return QUOTE_MISSING
+            if len(redacted) >= 60:
+                return await self._get_pipeline().summarize_text(
+                    self.ctx, title="引用消息省流", text=redacted, source_key=f"quote:{stream_id}:{reply_to}",
+                )
+            break
+        return QUOTE_MISSING
 
     def _clear_login_cache(self) -> None:
         self.cache.clear()
         if self.pipeline is not None:
             self.pipeline.config_generation += 1
             self.pipeline.clear()
+
+    def _login_status(self, settings: TldrConfig) -> str:
+        credential, source = resolve_bilibili_credential(
+            getattr(getattr(self.ctx, "paths", None), "data_dir", None),
+            share_bilibili_login=settings.sources.bilibili_share_login,
+            manual_sessdata=settings.sources.bilibili_sessdata,
+        )
+        labels = {"own_qr": "本插件扫码登录", "shared_bilibili": "共用 Bilibili 插件登录", "manual_config": "手动 SESSDATA"}
+        return labels.get(source, "未登录") if credential else "未登录"
+
+    def _status_report(self, settings: TldrConfig) -> str:
+        def switch(enabled: bool) -> str:
+            return "开启" if enabled else "关闭"
+
+        def configured(value: str) -> str:
+            return "已配置" if value.strip() else "未配置"
+
+        trigger, sources, network, card = settings.trigger, settings.sources, settings.network, settings.card
+        platforms = {
+            "B 站": sources.bilibili_enabled, "微信公众号": sources.wechat_enabled,
+            "百度贴吧": sources.tieba_enabled, "微博": sources.weibo_enabled, "NGA": sources.nga_enabled,
+            "小黑盒": sources.xiaoheihe_enabled, "小红书": sources.xiaohongshu_enabled,
+            "GitHub": sources.github_enabled, "通用网页": sources.web_enabled, "群聊爬楼": sources.chat_enabled,
+        }
+        groups = {item.strip() for item in trigger.auto_link_allowed_groups if item.strip()}
+        domains = ignored_domains(trigger.auto_link_web_blacklist)
+        return "\n".join([
+            f"省流助手 v{_version()} 状态自检",
+            f"总开关：{switch(settings.plugin.enabled)}｜命令：{switch(trigger.command_enabled)}｜工具：{switch(trigger.tool_enabled)}",
+            "【数据源】", "、".join(f"{name}：{switch(enabled)}" for name, enabled in platforms.items()),
+            "【凭据】", f"B 站登录状态：{self._login_status(settings)}",
+            f"小黑盒 Token：{configured(sources.xiaoheihe_token)}｜小红书 Cookie：{configured(sources.xiaohongshu_cookie)}",
+            f"NGA Cookie：{configured(sources.nga_cookie)}｜微博 Cookie：{configured(sources.weibo_cookie)}",
+            "【网络】", f"代理：{_proxy_status(network.proxy_url)}｜超时：{network.timeout_seconds} 秒｜重试：{network.retry_count} 次",
+            "【自动省流与输出】", f"自动链接：{switch(trigger.auto_link_enabled)}｜同群间隔：{trigger.auto_link_group_cooldown_seconds} 秒",
+            f"允许群数：{len(groups)}｜忽略网页域名数：{len(domains)}｜自动内容块上限：{settings.summary.auto_max_chunks}",
+            f"卡片：{switch(card.enabled)}｜卡片最小字数：{card.min_card_chars} 字",
+            f"长文本合并转发：{switch(card.forward_long_text)}｜阈值：{card.forward_threshold_chars} 字",
+        ])
 
     async def _login_worker(self, stream_id: str) -> None:
         reply = "二维码已过期或登录超时，请重新执行 /省流 登录。"
@@ -187,7 +312,8 @@ class TldrPlugin(MaiBotPlugin):
     async def _send_summary(self, summary: SummaryResult, stream_id: str, *, account_id: str = "") -> tuple[bool, str]:
         settings = cast(TldrConfig, self.config)
         text = format_summary(summary, show_source=settings.card.show_source_text)
-        if not settings.card.enabled:
+        threshold = settings.card.min_card_chars
+        if not settings.card.enabled or (threshold > 0 and len(format_summary(summary, show_source=False)) < threshold):
             return await self._send_text_or_forward(summary, text, stream_id, account_id=account_id)
         try:
             image = await self._renderer.render_png(
@@ -253,24 +379,19 @@ class TldrPlugin(MaiBotPlugin):
                 return False, "", 0
         target = ((matched_groups or {}).get("target") or "").strip()
         command = target.strip()
-        if command in {"登录", "扫码登录", "退出登录", "登录状态"}:
+        if command in {"登录", "扫码登录", "退出登录", "登录状态", "状态"}:
             user_info = kwargs.get("user_info") if isinstance(kwargs.get("user_info"), dict) else {}
             user_id = str(user_info.get("user_id") or kwargs.get("user_id") or "")
-            is_admin = bool(kwargs.get("is_local_operator")) or user_id in {str(item) for item in settings.trigger.admin_users}
+            is_admin = kwargs.get("is_local_operator") is True or (bool(user_id) and user_id in settings.trigger.admin_users)
             if command == "登录状态":
-                credential, source = resolve_bilibili_credential(self.ctx.paths.data_dir, share_bilibili_login=settings.sources.bilibili_share_login, manual_sessdata=settings.sources.bilibili_sessdata)
-                label = {"own_qr": "本插件扫码登录", "shared_bilibili": "共用 Bilibili 插件登录", "manual_config": "手动 SESSDATA", "anonymous": "未登录"}.get(source, "未登录")
-                reply = f"B 站登录状态：{label}" if credential else "B 站登录状态：未登录"
-                sent = await self.ctx.send.text(reply, stream_id)
-                return bool(sent), reply if sent else "", 2 if sent else 0
+                return await self._reply(f"B 站登录状态：{self._login_status(settings)}", stream_id)
             if not is_admin:
-                reply = "仅插件管理员可执行此命令。"
-                sent = await self.ctx.send.text(reply, stream_id)
-                return bool(sent), reply if sent else "", 2 if sent else 0
+                return await self._reply("仅插件管理员可执行此命令。", stream_id)
             if group_id:
-                reply = "登录管理命令仅支持私聊。"
-                sent = await self.ctx.send.text(reply, stream_id)
-                return bool(sent), reply if sent else "", 2 if sent else 0
+                reply = "状态自检命令仅支持私聊。" if command == "状态" else "登录管理命令仅支持私聊。"
+                return await self._reply(reply, stream_id)
+            if command == "状态":
+                return await self._reply(self._status_report(settings), stream_id)
             if command == "退出登录":
                 if self._login_task and not self._login_task.done():
                     self._login_task.cancel()
@@ -291,23 +412,27 @@ class TldrPlugin(MaiBotPlugin):
                     reply = "正在生成 B 站登录二维码……"
                 sent = await self.ctx.send.text(reply, stream_id)
                 return bool(sent), reply if sent else "", 2 if sent else 0
-        if not target:
-            sent = await self.ctx.send.text(HELP_TEXT, stream_id)
-            return bool(sent), HELP_TEXT if sent else "", 2 if sent else 0
         try:
-            summary = await self._run(target, stream_id, group_id=group_id)
+            if target:
+                summary = await self._run(target, stream_id, group_id=group_id)
+            else:
+                reply_to = reply_id(message, kwargs)
+                if not reply_to:
+                    return await self._reply(HELP_TEXT, stream_id)
+                summary = await self._summarize_quote(stream_id, group_id, reply_to)
+                if isinstance(summary, str):
+                    return await self._reply(summary, stream_id)
             account_id = str(
                 kwargs.get("account_id") or message.get("account_id")
                 or message_info.get("account_id") or ""
             )
             sent, reply = await self._send_summary(summary, stream_id, account_id=account_id)
             return (True, reply, 2) if sent else (False, "", 0)
-        except RateLimited:
-            return False, "", 0
         except TldrError as err:
+            if isinstance(err, RateLimited) and err.stage == "cooldown":
+                return False, "", 0
             self.ctx.logger.warning("省流请求失败：%s", err.log_fields())
-            sent = await self.ctx.send.text(err.user_message, stream_id)
-            return bool(sent), err.user_message if sent else "", 2 if sent else 0
+            return await self._reply(err.user_message, stream_id)
 
     @HookHandler("chat.receive.after_process", name="tldr_auto_link", mode=HookMode.OBSERVE)
     async def tldr_auto_link(self, message=None, **kwargs):
@@ -343,10 +468,17 @@ class TldrPlugin(MaiBotPlugin):
             if route.source_type is SourceType.XIAOHEIHE and not settings.trigger.auto_link_xiaoheihe: return
             if route.source_type is SourceType.XIAOHONGSHU and not settings.trigger.auto_link_xiaohongshu: return
             if route.source_type is SourceType.GITHUB and not settings.trigger.auto_link_github: return
-            if route.source_type is SourceType.WEB and not settings.trigger.auto_link_web: return
+            if route.source_type is SourceType.WEB:
+                if not settings.trigger.auto_link_web:
+                    return
+                host = (urlsplit(route.target).hostname or "").lower().strip(".")
+                domains = ignored_domains(settings.trigger.auto_link_web_blacklist)
+                if any(host == domain or host.endswith("." + domain) for domain in domains):
+                    return
             group_info = message.get("group_info") or (info.get("group_info") if isinstance(info, dict) else {}) or {}
             group_id = str(group_info.get("group_id") or message.get("group_id") or "") if isinstance(group_info, dict) else ""
-            stream_id=str(message.get("session_id") or message.get("stream_id") or "")
+            group_id = group_id.strip()
+            stream_id = str(message.get("session_id") or message.get("stream_id") or "").strip()
             if not stream_id and hasattr(self.ctx, "chat") and hasattr(self.ctx.chat, "open_session"):
                 opened = await self.ctx.chat.open_session(
                     str(message.get("platform") or "qq"), "group" if group_id else "private",
@@ -355,13 +487,20 @@ class TldrPlugin(MaiBotPlugin):
                 )
                 if isinstance(opened, dict):
                     stream = opened.get("stream") if isinstance(opened.get("stream"), dict) else opened
-                    stream_id = str(stream.get("stream_id") or stream.get("session_id") or "")
+                    stream_id = str(stream.get("stream_id") or stream.get("session_id") or "").strip()
             if not stream_id:
                 return
-            msg_id = str(message.get("message_id") or "")
+            allowed = settings.trigger.auto_link_allowed_groups
+            if group_id and allowed and not any(item.strip() in {group_id, stream_id} for item in allowed):
+                return
+            msg_id = str(message.get("message_id") or (info.get("message_id") if isinstance(info, dict) else "") or "")
             if msg_id and not self._auto_seen.remember_once((stream_id, msg_id), True, ttl_seconds=300):
                 return
-            await self._send_summary(await self._run(target, stream_id), stream_id, account_id=account_id)
+            interval = settings.trigger.auto_link_group_cooldown_seconds
+            if interval > 0 and not self._auto_group_cooldown.remember_once(stream_id, True, ttl_seconds=interval):
+                return
+            summary = await self._run(target, stream_id, group_id=group_id, mode="auto")
+            await self._send_summary(summary, stream_id, account_id=account_id)
         except TldrError as err:
             self.ctx.logger.info("auto link skipped: %s",err.log_fields())
         except Exception as err:
@@ -381,9 +520,9 @@ class TldrPlugin(MaiBotPlugin):
         try:
             summary = await self._run(target, stream_id, group_id=group_id)
             return {"success": True, "message": format_summary(summary), "summary": summary.model_dump(mode="json")}
-        except RateLimited:
-            return {"success": False, "status": "cooldown", "message": "相同目标请求过于频繁，请稍后再试。"}
         except TldrError as err:
+            if isinstance(err, RateLimited) and err.stage == "cooldown":
+                return {"success": False, "status": "cooldown", "message": "相同目标请求过于频繁，请稍后再试。"}
             return {"success": False, "code": err.code.value, "message": err.user_message}
 
 

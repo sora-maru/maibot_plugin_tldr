@@ -50,12 +50,24 @@ class TriggerSettings(PluginConfigBase):
     )
     admin_users: list[str] = Field(
         default_factory=list,
-        description="允许在私聊执行 /省流 登录 与 /省流 退出登录的管理员 QQ 号。",
+        description="允许在私聊执行 /省流 登录、/省流 退出登录和 /省流 状态的管理员 QQ 号。",
         json_schema_extra={"label": "插件管理员"},
     )
 
 
     auto_link_enabled: bool = Field(default=True, description="是否启用群聊与私聊中的自动链接省流。", json_schema_extra={"label": "启用自动链接省流"})
+    auto_link_allowed_groups: list[str] = Field(
+        default_factory=list, description="允许自动链接省流的 QQ 群号（也兼容聊天流标识）；留空表示所有群聊默认生效，不影响私聊和手动 /省流。",
+        json_schema_extra={"label": "自动省流生效群号（留空全部）", "hint": "留空则所有群聊均可自动省流；填写 QQ 群号后仅在指定群生效。"},
+    )
+    auto_link_group_cooldown_seconds: int = Field(
+        default=15, ge=0, le=3600, description="同一会话内两次自动链接省流的最短间隔（秒），0 表示不限制；不影响手动 /省流。",
+        json_schema_extra={"label": "同群自动省流间隔（秒）"},
+    )
+    auto_link_web_blacklist: list[str] = Field(
+        default_factory=list, description="自动省流跳过的普通网页域名及其子域名（例如 example.com）；不影响手动 /省流。",
+        json_schema_extra={"label": "自动省流忽略网页域名", "hint": "每项填写域名（如 baidu.com），自动跳过该域名及其子域名。"},
+    )
     auto_link_bilibili: bool = Field(default=True, description="是否自动处理哔哩哔哩视频、专栏、图文动态与小程序分享链接。", json_schema_extra={"label": "自动省流 B 站与小程序"})
     auto_link_wechat: bool = Field(default=True, description="是否自动处理微信公众号文章链接。", json_schema_extra={"label": "自动省流微信公众号"})
     auto_link_tieba: bool = Field(default=True, description="是否自动处理百度贴吧帖子链接。", json_schema_extra={"label": "自动省流百度贴吧"})
@@ -219,6 +231,10 @@ class SummarySettings(PluginConfigBase):
         default=8, ge=1, le=24, description="每次摘要最多处理的内容块数，超出时须标明覆盖不足。",
         json_schema_extra={"label": "内容块上限"},
     )
+    auto_max_chunks: int = Field(
+        default=2, ge=1, le=24, description="自动链接省流时最多处理的内容块数（用于控制长文自动触发的响应速度与模型开销），不影响手动 /省流。",
+        json_schema_extra={"label": "自动省流内容块上限"},
+    )
     max_output_tokens: int = Field(
         default=1500, ge=128, le=4096, description="最终摘要生成的输出词元预算。",
         json_schema_extra={"label": "输出词元上限"},
@@ -240,6 +256,10 @@ class CardSettings(PluginConfigBase):
     enabled: bool = Field(
         default=True, description="在支持图片的命令会话中优先考虑发送图片卡片。",
         json_schema_extra={"label": "启用图片卡片"},
+    )
+    min_card_chars: int = Field(
+        default=0, ge=0, le=1000, description="摘要正文少于该字数时直接发纯文本、不渲染大卡片；设为 0 表示始终优先发卡片。",
+        json_schema_extra={"label": "卡片最小字数阈值（字）", "hint": "设为 0 始终发卡片；例如设为 120 时，短摘要直接发文字更省屏。"},
     )
     theme: Literal["清爽浅色", "沉静深色"] = Field(
         default="清爽浅色", description="选择卡片的背景和文字配色。", json_schema_extra={"label": "卡片主题"}

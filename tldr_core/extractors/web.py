@@ -5,7 +5,7 @@ from bs4 import BeautifulSoup
 
 from ..models import ExtractedContent, SourceType
 from .base import BaseExtractor, ExtractionRequest, context_value
-from ..errors import InsufficientContent, PermissionDenied, SourceUnavailable, UnsupportedSource
+from ..errors import InsufficientContent, PermissionDenied, RateLimited, SourceUnavailable, UnsupportedSource
 from ..http_safe import SafeHttpClient
 
 if TYPE_CHECKING:
@@ -44,6 +44,8 @@ class WebExtractor(BaseExtractor):
         response = await self.http.fetch(request.target)
         if not isinstance(response, dict): raise SourceUnavailable(source_type="web", stage="fetch")
         status = int(response.get("status", 200))
+        if status == 429:
+            raise RateLimited(source_type="web", stage="fetch", status_code=status)
         if status in (401, 403): raise PermissionDenied(source_type="web", stage="fetch", status_code=status)
         if status >= 400: raise SourceUnavailable(source_type="web", stage="fetch", status_code=status)
         response_headers = response.get("headers", {})
