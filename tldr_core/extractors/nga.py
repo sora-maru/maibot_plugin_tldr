@@ -64,6 +64,10 @@ def _number(value: Any, default: int = 0) -> int:
         return default
 
 
+def _is_main(post: dict) -> bool:
+    return str(post.get("lou")) == "0" and str(post.get("pid", "0")) in ("0", "")
+
+
 def _author(post: dict, users: dict) -> str:
     uid = str(post.get("authorid", ""))
     user = users.get(uid)
@@ -171,7 +175,7 @@ class NgaExtractor(BaseExtractor):
         forum = data.get("__F") or {}
         users = data.get("__U") or {}
         tid = _number(thread.get("tid"))
-        existing = {str(post.get("pid")) for post in posts if post.get("pid") is not None}
+        existing = {str(post["pid"]): post for post in posts if post.get("pid") is not None}
         supplement = {}
         try:
             if target.tid and target.pid and target.pid not in existing:
@@ -179,21 +183,24 @@ class NgaExtractor(BaseExtractor):
                 floor_tid = (floor_data.get("__T") or {}).get("tid")
                 if not floor_tid or str(floor_tid) == target.tid:
                     supplement = floor_data
-            elif not target.tid and tid > 0 and not any(str(post.get("lou")) == "0" for post in posts):
+            elif not target.tid and tid > 0 and not any(_is_main(post) for post in posts):
                 supplement = await self._fetch(tid=str(tid))
         except SourceUnavailable:
             supplement = {}
         if supplement:
             for post in _rows(supplement["__R"]):
                 pid = str(post.get("pid"))
-                if pid not in existing and (not target.tid or pid == target.pid):
+                if pid in existing:
+                    if not target.tid and _number(post.get("lou")) > 0:
+                        existing[pid]["lou"] = post["lou"]
+                elif not target.tid or pid == target.pid:
                     posts.append(post)
-                    existing.add(pid)
+                    existing[pid] = post
             thread = {**(supplement.get("__T") or {}), **thread}
             forum = forum or supplement.get("__F") or {}
             users = {**(supplement.get("__U") or {}), **users}
 
-        main = next((post for post in posts if str(post.get("lou")) == "0"), None)
+        main = next((post for post in posts if _is_main(post)), None)
         title = _clean(thread.get("subject")) or "NGA 玩家社区帖子"
         author = _author(thread if thread.get("author") else main or thread, users)
         lines = [f"版块：{forum.get('name') or '未知'}", f"标题：{title}", f"楼主：{author}"]
@@ -220,7 +227,7 @@ class NgaExtractor(BaseExtractor):
             pid = str(post.get("pid", ""))
             floor = str(post.get("lou", "?"))
             identity = pid or f"lou{floor}"
-            if floor == "0" or identity in selected:
+            if _is_main(post) or identity in selected:
                 continue
             text = _floor_text(post, users)
             if not _substantial(text):
@@ -232,7 +239,8 @@ class NgaExtractor(BaseExtractor):
             if not specified and len(text) > 600:
                 text = text[:600] + "…"
                 truncated = True
-            lines.append(f"{label}（{floor}楼，{_author(post, users)}）：{text}")
+            position = f"{floor}楼，" if _number(floor) > 0 else ""
+            lines.append(f"{label}（{position}{_author(post, users)}）：{text}")
             if len(selected) == 8:
                 break
         if not selected and not _substantial(body):

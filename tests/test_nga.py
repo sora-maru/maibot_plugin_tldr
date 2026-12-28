@@ -92,6 +92,27 @@ def test_clean_and_select(mapping):
     assert result.partial and result.coverage_note
 
 
+@pytest.mark.parametrize("supplement, position, has_main", [
+    (response([MAIN, dict(REPLY, pid="892164916", lou="1")]), "1楼，", True),
+    (response([MAIN]), "", True),
+    ({"status": 503}, "", False),
+])
+def test_single_pid_zero_lou_is_reply(supplement, position, has_main):
+    target = "https://ngabbs.com/read.php?pid=892164916&opt=128"
+    single = response({"0": dict(REPLY, pid=892164916, lou=0)})
+    result, calls = extract(single, supplement, target=target)
+    assert [call.args[0] for call in calls] == [BASE + "pid=892164916&__output=11", THREAD + "&__output=11"]
+    assert f"指定楼层（{position}匿名用户）：目标内容" in result.text
+    assert result.text.count("目标内容") == 1 and "0楼" not in result.text
+    assert "未能读取指定楼层" not in result.coverage_note
+    if has_main:
+        assert "主楼正文：\n主楼内容" in result.text
+        assert "仅读取单楼" not in result.coverage_note
+    else:
+        assert "主楼正文" not in result.text
+        assert result.partial and "未能读取主楼" in result.coverage_note
+
+
 def test_pid_fetches_main_once():
     result, calls = extract(response({"2": REPLY}, replies=1), response([MAIN, REPLY]), target=FLOOR, cookie=" key=value ")
     assert [call.args[0] for call in calls] == [FLOOR + "&__output=11", THREAD + "&__output=11"]
