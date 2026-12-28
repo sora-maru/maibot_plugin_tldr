@@ -75,7 +75,7 @@ def extract_auto_link_target(message: dict[str, Any]) -> str | None:
     found = _scan_card(raw)
     if found:
         return found
-    for field in ("processed_plain_text", "text", "message", "raw_message"):
+    for field in ("processed_plain_text", "text", "message"):
         text = message.get(field)
         if not isinstance(text, str):
             continue

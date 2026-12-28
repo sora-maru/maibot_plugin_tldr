@@ -143,6 +143,16 @@ def test_blocked(failure):
     assert caught.value.log_fields() == {"source_type": "xiaohongshu", "stage": "fetch"}
 
 
+@pytest.mark.parametrize("target", [NOTE, SHORT])
+@pytest.mark.parametrize("error", [PermissionDenied(source_type="web", stage="dns"), asyncio.CancelledError()])
+def test_denial_and_cancellation_propagate_without_fallback(target, error):
+    fetcher = AsyncMock(side_effect=error)
+    with pytest.raises(type(error)) as caught:
+        extract(fetcher, target)
+    assert caught.value is error
+    fetcher.assert_awaited_once()
+
+
 def test_insufficient_and_rate_limit():
     with pytest.raises(InsufficientContent) as caught:
         extract(AsyncMock(return_value=discovery({"title": " ", "desc": "", "user": {"nickName": "作者"}})))
@@ -204,8 +214,16 @@ def test_cookie_redaction_and_cache():
 
 @pytest.mark.parametrize("mark", ["，", "！", "；"])
 def test_app_share(mark):
-    for field in ("processed_plain_text", "raw_message"):
+    for field in ("processed_plain_text", "text", "message"):
         assert extract_auto_link_target({field: f"来看看 {SHORT}{mark}复制本条信息"}) == SHORT
+
+
+def test_raw_card_images_are_not_link_targets():
+    card = {"meta": {"detail_1": {"preview": "https://cdn.example/preview", "icon": "https://cdn.example/icon"}}}
+    message = {"raw_message": json.dumps(card)}
+    assert extract_auto_link_target(message) is None
+    message["processed_plain_text"] = f"来看看 {SHORT}，复制本条信息"
+    assert extract_auto_link_target(message) == SHORT
 
 
 def test_qq_card_and_trigger():

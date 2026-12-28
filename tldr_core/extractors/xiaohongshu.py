@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from ..errors import InsufficientContent, RateLimited, SourceUnavailable, UnsupportedSource
+from ..errors import InsufficientContent, PermissionDenied, RateLimited, SourceUnavailable, UnsupportedSource
 from ..http_safe import SafeHttpClient
 from ..models import ExtractedContent, SourceType
 from .base import BaseExtractor, ExtractionRequest
@@ -145,6 +146,8 @@ class XiaohongshuExtractor(BaseExtractor):
     async def _fetch(self, url: str, headers: dict[str, str]) -> dict[str, Any]:
         try:
             response = await self.http.fetch(url, headers=headers)
+        except (PermissionDenied, asyncio.CancelledError):
+            raise
         except RateLimited:
             response = {"status": 429}
         except Exception:
@@ -177,8 +180,10 @@ class XiaohongshuExtractor(BaseExtractor):
             if cookie:
                 headers["Cookie"] = cookie
             response = await self._fetch(endpoint, headers)
+            if not response or response.get("status", 200) != 200:
+                continue
             final = urlsplit(response.get("url", endpoint))
-            if response.get("status", 200) != 200 or final.hostname not in _HOSTS:
+            if final.hostname not in _HOSTS:
                 continue
             landing_note = _NOTE_PATH.fullmatch(final.path)
             if not landing_note or landing_note[1].lower() != note_id.lower():
