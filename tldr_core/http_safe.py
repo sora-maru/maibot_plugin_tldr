@@ -187,7 +187,7 @@ class SafeHttpClient:
     def clear_proxy_cache(self) -> None:
         self._proxy_hosts = MemoryCache()
 
-    async def _fetch_hop(self, url: str, headers: dict[str, str] | None) -> dict[str, Any]:
+    async def _fetch_hop(self, url: str, headers: dict[str, str] | None, response_limit: int) -> dict[str, Any]:
         import aiohttp
 
         host = (urlsplit(url).hostname or "").lower()
@@ -205,7 +205,7 @@ class SafeHttpClient:
                         self._call_fetcher(url, headers, proxy), timeout=self.timeout_seconds,
                     )
                 else:
-                    response = await self._aiohttp_fetch(url, headers, proxy)
+                    response = await self._aiohttp_fetch(url, headers, proxy, response_limit)
             except (TldrError, asyncio.CancelledError):
                 raise
             except (TimeoutError, asyncio.TimeoutError, aiohttp.ServerTimeoutError):
@@ -222,14 +222,21 @@ class SafeHttpClient:
         proxy_hosts.put(host, False, ttl_seconds=0)
         raise SourceUnavailable(source_type="web", stage=stage)
 
-    async def fetch(self, url: str, *, headers: dict[str, str] | None = None) -> dict[str, Any]:
+    async def fetch(
+        self, url: str, *, headers: dict[str, str] | None = None, follow_redirects: bool = True,
+        max_response_bytes: int | None = None, max_decompressed_bytes: int | None = None,
+    ) -> dict[str, Any]:
         current = validate_public_url(url)
+        response_limit = self.max_response_bytes if max_response_bytes is None else max_response_bytes
+        decompressed_limit = self.max_decompressed_bytes if max_decompressed_bytes is None else max_decompressed_bytes
+        if response_limit < 0 or decompressed_limit < 0:
+            raise ValueError("响应与解压上限不能为负数")
         for _ in range(self.max_redirects + 1):
-            response = await self._fetch_hop(current, headers)
+            response = await self._fetch_hop(current, headers, response_limit)
             status = int(response.get("status", 200))
             response_headers = {str(key).lower(): str(value) for key, value in response.get("headers", {}).items()}
             location = response.get("redirect_url") or response_headers.get("location")
-            if status in {301, 302, 303, 307, 308} and location:
+            if follow_redirects and status in {301, 302, 303, 307, 308} and location:
                 redirected = validate_public_url(urljoin(current, str(location)))
                 if urlsplit(redirected).netloc.lower() != urlsplit(current).netloc.lower() or urlsplit(redirected).scheme != urlsplit(current).scheme:
                     headers = {key: value for key, value in (headers or {}).items() if key.lower() not in {"cookie", "authorization"}}
@@ -238,10 +245,10 @@ class SafeHttpClient:
             body = response.get("body", b"")
             if isinstance(body, str):
                 body = body.encode("utf-8")
-            if len(body) > self.max_response_bytes:
+            if len(body) > response_limit:
                 raise SourceUnavailable(source_type="web", stage="body", status_code=status)
             encoding = response_headers.get("content-encoding", str(response.get("content_encoding", "")).lower())
-            response["body"] = _decompress_limited(body, encoding.lower(), self.max_decompressed_bytes)
+            response["body"] = _decompress_limited(body, encoding.lower(), decompressed_limit)
             response["url"] = current
             response["headers"] = response_headers
             return response
@@ -275,7 +282,9 @@ class SafeHttpClient:
             return await result
         return result
 
-    async def _aiohttp_fetch(self, url: str, headers: dict[str, str] | None, proxy: str | None) -> dict[str, Any]:
+    async def _aiohttp_fetch(
+        self, url: str, headers: dict[str, str] | None, proxy: str | None, response_limit: int,
+    ) -> dict[str, Any]:
         import aiohttp
 
         addresses: dict[str, list[str]] = {}
@@ -301,7 +310,7 @@ class SafeHttpClient:
             request_headers["Accept-Encoding"] = "gzip, deflate"
         async with aiohttp.ClientSession(timeout=timeout, connector=connector, auto_decompress=False) as session:
             async with session.get(url, headers=request_headers, allow_redirects=False, proxy=proxy) as response:
-                body = await self._read_limited_body(response.content, response.status)
+                body = await self._read_limited_body(response.content, response.status, response_limit)
                 return {
                     "status": response.status,
                     "headers": dict(response.headers),
@@ -309,10 +318,12 @@ class SafeHttpClient:
                     "content_type": response.headers.get("Content-Type", ""),
                 }
 
-    async def _read_limited_body(self, content: Any, status: int) -> bytes:
+    async def _read_limited_body(self, content: Any, status: int, response_limit: int | None = None) -> bytes:
+        if response_limit is None:
+            response_limit = self.max_response_bytes
         chunks = bytearray()
         async for chunk in content.iter_chunked(65536):
             chunks.extend(chunk)
-            if len(chunks) > self.max_response_bytes:
+            if len(chunks) > response_limit:
                 raise SourceUnavailable(source_type="web", stage="body", status_code=status)
         return bytes(chunks)

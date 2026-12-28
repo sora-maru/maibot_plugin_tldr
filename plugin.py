@@ -31,7 +31,7 @@ else:
 
 
 COMMAND_PATTERN = r"^\s*/?省流(?:[^\S\r\n]+(?P<target>\S[^\r\n]*))?\s*$"
-HELP_TEXT = "用法：/省流 链接、BV/AV 编号，或 /省流 群聊；管理员可私聊 /省流 登录。"
+HELP_TEXT = "用法：/省流 链接、BV/AV 视频编号、cv 专栏编号，或 /省流 群聊；管理员可私聊 /省流 登录。"
 
 
 def _summary_sections(summary: SummaryResult, show_source: bool) -> list[str]:
@@ -336,6 +336,9 @@ class TldrPlugin(MaiBotPlugin):
             route = route_target(target, settings.sources)
             if route.source_type is SourceType.CHAT: return
             if route.source_type is SourceType.BILIBILI and not settings.trigger.auto_link_bilibili: return
+            if route.source_type is SourceType.WECHAT and not settings.trigger.auto_link_wechat: return
+            if route.source_type is SourceType.TIEBA and not settings.trigger.auto_link_tieba: return
+            if route.source_type is SourceType.WEIBO and not settings.trigger.auto_link_weibo: return
             if route.source_type is SourceType.NGA and not settings.trigger.auto_link_nga: return
             if route.source_type is SourceType.XIAOHEIHE and not settings.trigger.auto_link_xiaoheihe: return
             if route.source_type is SourceType.XIAOHONGSHU and not settings.trigger.auto_link_xiaohongshu: return
@@ -366,8 +369,8 @@ class TldrPlugin(MaiBotPlugin):
 
     @Tool(
         "summarize_content",
-        description="归纳公开链接、视频编号或当前授权群聊。",
-        parameters=[ToolParameterInfo(name="target", param_type=ToolParamType.STRING, description="公开链接、视频编号或 chat。", required=True)],
+        description="归纳公开链接、B 站视频或专栏编号、当前授权群聊。",
+        parameters=[ToolParameterInfo(name="target", param_type=ToolParamType.STRING, description="公开链接、BV/AV/cv 编号或 chat。", required=True)],
     )
     async def summarize_content(self, target: str, **kwargs: object) -> dict[str, object]:
         settings = cast(TldrConfig, self.config)

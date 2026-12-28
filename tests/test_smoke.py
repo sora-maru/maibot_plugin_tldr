@@ -24,7 +24,10 @@ from tldr_core.extractors import (
     ExtractorNotReady,
     GitHubExtractor,
     NgaExtractor,
+    TiebaExtractor,
     WebExtractor,
+    WechatExtractor,
+    WeiboExtractor,
     XiaoheiheExtractor,
     XiaohongshuExtractor,
 )
@@ -181,6 +184,7 @@ def test_models_and_extractor_placeholders():
     extractors = (
         BilibiliExtractor(), WebExtractor(), GitHubExtractor(), ChatExtractor(),
         XiaoheiheExtractor(), XiaohongshuExtractor(), NgaExtractor(SafeHttpClient()),
+        TiebaExtractor(SafeHttpClient()), WechatExtractor(SafeHttpClient()), WeiboExtractor(SafeHttpClient()),
     )
     assert {extractor.source_type for extractor in extractors} == set(SourceType)
     for extractor in extractors:

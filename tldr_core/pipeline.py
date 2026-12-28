@@ -9,7 +9,7 @@ from .cache import MemoryCache
 from .errors import RateLimited, UnsupportedSource
 from .extractors import (
     BilibiliExtractor, ChatExtractor, ExtractionRequest, GitHubExtractor, WebExtractor, XiaoheiheExtractor,
-    NgaExtractor, XiaohongshuExtractor,
+    NgaExtractor, TiebaExtractor, WechatExtractor, WeiboExtractor, XiaohongshuExtractor,
 )
 from .http_safe import SafeHttpClient
 from .models import ExtractedContent, SourceType, SummaryResult
@@ -29,12 +29,22 @@ def _network_options(settings: Any) -> dict[str, Any]:
 class TldrPipeline:
     @staticmethod
     def _canonical_route_key(route: Route) -> str:
+        if route.source_type is SourceType.WECHAT:
+            return WechatExtractor.normalize(route.target).key
+        if route.source_type is SourceType.TIEBA:
+            return TiebaExtractor.normalize(route.target).key
+        if route.source_type is SourceType.WEIBO:
+            return WeiboExtractor.normalize(route.target).key
         if route.source_type is SourceType.NGA:
             return NgaExtractor.normalize(route.target).key
         if route.source_type is SourceType.BILIBILI:
-            from .extractors.bilibili import BilibiliExtractor
-            video_id, page, _ = BilibiliExtractor.normalize(route.target)
-            return f"bilibili:{video_id}:p{page}"
+            identifier, page, canonical = BilibiliExtractor.normalize(route.target)
+            if identifier == "short":
+                parsed = urlsplit(canonical)
+                return f"bilibili:short:{parsed.hostname}{parsed.path}:p{page}"
+            if identifier.startswith(("cv", "opus:", "dynamic:")):
+                return f"bilibili:{identifier}"
+            return f"bilibili:{identifier}:p{page}"
         if route.source_type is SourceType.XIAOHEIHE:
             link_id, _ = XiaoheiheExtractor.normalize(route.target)
             return f"xiaoheihe:{link_id}"
@@ -89,6 +99,12 @@ class TldrPipeline:
         return route_target(target, self.settings.sources, trusted_stream_id=stream_id, trusted_group_id=group_id)
 
     def _extractor(self, route: Route) -> Any:
+        if route.source_type is SourceType.WECHAT:
+            return WechatExtractor(self._http)
+        if route.source_type is SourceType.TIEBA:
+            return TiebaExtractor(self._http)
+        if route.source_type is SourceType.WEIBO:
+            return WeiboExtractor(self._http, settings=self.settings.sources)
         if route.source_type is SourceType.NGA:
             return NgaExtractor(self._http, settings=self.settings.sources)
         if route.source_type is SourceType.BILIBILI:
@@ -107,8 +123,10 @@ class TldrPipeline:
 
     def _cache_route_key(self, ctx: Any, route: Route) -> str:
         route_key = self._canonical_route_key(route)
-        if route.source_type in (SourceType.NGA, SourceType.XIAOHEIHE, SourceType.XIAOHONGSHU):
-            if route.source_type is SourceType.NGA:
+        if route.source_type in (SourceType.NGA, SourceType.XIAOHEIHE, SourceType.XIAOHONGSHU, SourceType.WEIBO):
+            if route.source_type is SourceType.WEIBO:
+                token = WeiboExtractor.cookie_value(self.settings.sources)
+            elif route.source_type is SourceType.NGA:
                 token = NgaExtractor.cookie_value(self.settings.sources)
             elif route.source_type is SourceType.XIAOHONGSHU:
                 token = XiaohongshuExtractor.cookie_value(self.settings.sources)

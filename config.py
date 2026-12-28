@@ -56,7 +56,10 @@ class TriggerSettings(PluginConfigBase):
 
 
     auto_link_enabled: bool = Field(default=True, description="是否启用群聊与私聊中的自动链接省流。", json_schema_extra={"label": "启用自动链接省流"})
-    auto_link_bilibili: bool = Field(default=True, description="是否自动处理哔哩哔哩视频、小程序和分享链接。", json_schema_extra={"label": "自动省流 B 站与小程序"})
+    auto_link_bilibili: bool = Field(default=True, description="是否自动处理哔哩哔哩视频、专栏、图文动态与小程序分享链接。", json_schema_extra={"label": "自动省流 B 站与小程序"})
+    auto_link_wechat: bool = Field(default=True, description="是否自动处理微信公众号文章链接。", json_schema_extra={"label": "自动省流微信公众号"})
+    auto_link_tieba: bool = Field(default=True, description="是否自动处理百度贴吧帖子链接。", json_schema_extra={"label": "自动省流百度贴吧"})
+    auto_link_weibo: bool = Field(default=True, description="是否自动处理微博正文、分享和头条文章链接。", json_schema_extra={"label": "自动省流微博"})
     auto_link_nga: bool = Field(default=True, description="是否自动处理 NGA 论坛帖子链接。", json_schema_extra={"label": "自动省流 NGA 帖子"})
     auto_link_xiaoheihe: bool = Field(default=True, description="是否自动处理小黑盒帖子和分享链接。", json_schema_extra={"label": "自动省流小黑盒帖子"})
     auto_link_xiaohongshu: bool = Field(default=True, description="是否自动处理小红书笔记和分享短链。", json_schema_extra={"label": "自动省流小红书笔记"})
@@ -72,8 +75,8 @@ class SourceSettings(PluginConfigBase):
     model_config = {"hide_input_in_errors": True}
 
     bilibili_enabled: bool = Field(
-        default=True, description="允许处理哔哩哔哩视频编号和分享链接。",
-        json_schema_extra={"label": "启用哔哩哔哩视频"},
+        default=True, description="允许处理哔哩哔哩视频、专栏和图文动态。",
+        json_schema_extra={"label": "启用哔哩哔哩"},
     )
     bilibili_share_login: bool = Field(
         default=True, description="共用同级 Bilibili 插件的登录状态。",
@@ -82,6 +85,14 @@ class SourceSettings(PluginConfigBase):
     bilibili_sessdata: str = Field(
         default="", description="可选的 B 站 SESSDATA；优先级低于扫码和共用登录状态。",
         json_schema_extra={"label": "B 站 SESSDATA（可选）", "x-widget": "password"},
+    )
+    wechat_enabled: bool = Field(default=True, description="允许读取微信公众号公开文章。", json_schema_extra={"label": "启用微信公众号"})
+    tieba_enabled: bool = Field(default=True, description="允许读取百度贴吧主楼和精选回复。", json_schema_extra={"label": "启用百度贴吧"})
+    weibo_enabled: bool = Field(default=True, description="允许读取微博正文、转发和头条文章。", json_schema_extra={"label": "启用微博"})
+    weibo_cookie: str = Field(
+        default="", max_length=2048, repr=False,
+        description="留空默认免登录读取公开微博与头条文章，填写自己的微博 Cookie 可提升风控时的成功率。",
+        json_schema_extra={"label": "微博 Cookie（可选）", "x-widget": "password", "placeholder": "留空即可免登录读取公开微博"},
     )
     nga_enabled: bool = Field(default=True, description="允许读取 NGA 公开版块帖子与楼层链接。", json_schema_extra={"label": "启用 NGA 帖子"})
     nga_cookie: str = Field(

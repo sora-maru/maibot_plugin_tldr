@@ -64,11 +64,18 @@ def route_target(target: str, settings: Any, *, trusted_stream_id: str = "", tru
     has_protocol = "://" in value
     if not has_protocol and re.search(r"\s", value):
         raise UnsupportedSource(stage="route")
-    is_video_id = bool(re.fullmatch(r"(?:BV[A-Za-z0-9]+|av\d+)(?:[?#].*)?", value, re.I))
-    if not has_protocol and not is_video_id and not _valid_bare_host(value):
+    is_bili_id = bool(re.fullmatch(r"(?:BV[A-Za-z0-9]+|av\d+)(?:[?#].*)?|cv[0-9]+", value, re.I))
+    if not has_protocol and not is_bili_id and not _valid_bare_host(value):
         raise UnsupportedSource(stage="route")
-    normalized = value if has_protocol or is_video_id else "https://" + value
+    normalized = value if has_protocol or is_bili_id else "https://" + value
     parsed = urlsplit(normalized)
+    from .extractors import BilibiliExtractor, TiebaExtractor, WechatExtractor, WeiboExtractor
+    for extractor in (WechatExtractor, TiebaExtractor, WeiboExtractor):
+        if any(_host_is(parsed.hostname, domain) for domain in extractor.domains):
+            source = extractor.source_type
+            if not getattr(settings, f"{source.value}_enabled", True):
+                raise PermissionDenied(source_type=source.value, stage="route")
+            return Route(source, extractor.normalize(normalized).url)
     from .extractors.nga import NGA_HOSTS, NgaExtractor
     if (parsed.hostname or "").rstrip(".") in NGA_HOSTS:
         if not getattr(settings, "nga_enabled", True):
@@ -86,9 +93,10 @@ def route_target(target: str, settings: Any, *, trusted_stream_id: str = "", tru
         from .extractors.xiaoheihe import XiaoheiheExtractor
         XiaoheiheExtractor.normalize(normalized)
         return Route(SourceType.XIAOHEIHE, normalized)
-    if re.search(r"(?:^|\b)BV[A-Za-z0-9]+\b|(?:^|\b)av\d+\b", value) or _host_is(parsed.hostname, "bilibili.com") or _host_is(parsed.hostname, "b23.tv") or _host_is(parsed.hostname, "bili2233.cn"):
+    if is_bili_id or any(_host_is(parsed.hostname, domain) for domain in BilibiliExtractor.supported_hosts):
         if not getattr(settings, "bilibili_enabled", False):
             raise PermissionDenied(source_type="bilibili", stage="route")
+        BilibiliExtractor.normalize(normalized)
         return Route(SourceType.BILIBILI, normalized)
     if _host_is(parsed.hostname, "github.com"):
         parts = [part for part in parsed.path.split("/") if part]

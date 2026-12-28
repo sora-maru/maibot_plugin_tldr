@@ -7,6 +7,9 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .extractors.nga import NGA_HOSTS
+from .extractors import BilibiliExtractor, TiebaExtractor, WechatExtractor, WeiboExtractor
+
+_SHARE_DOMAINS = BilibiliExtractor.supported_hosts | TiebaExtractor.domains | WechatExtractor.domains | WeiboExtractor.domains
 
 _URL_RE = re.compile(r"https?://[^\s<>，！；]+", re.I)
 _ID_RE = re.compile(r"\b(?:BV[0-9A-Za-z]{10}|av\d+)\b", re.I)
@@ -23,8 +26,11 @@ def _clean(value: str) -> str | None:
         return None
     if value.lower().startswith(("http://", "https://")):
         parsed = urlsplit(value)
-        if parsed.hostname in NGA_HOSTS and parsed.path == "/read.php":
+        host = (parsed.hostname or "").rstrip(".")
+        if host in NGA_HOSTS and parsed.path == "/read.php":
             value = re.split(r"[。？】）》、”’]", value, maxsplit=1)[0]
+        elif any(host == domain or host.endswith("." + domain) for domain in _SHARE_DOMAINS):
+            value = re.split(r"[。？】）》、”’…，！；」』]", value, maxsplit=1)[0].rstrip(".!;:)")
         if (parsed.hostname or "").lower() in _SKIP_HOSTS or _IMAGE_EXT.search(value):
             return None
     return value
