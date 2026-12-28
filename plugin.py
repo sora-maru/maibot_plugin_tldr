@@ -34,20 +34,40 @@ COMMAND_PATTERN = r"^\s*/?省流(?:[^\S\r\n]+(?P<target>\S[^\r\n]*))?\s*$"
 HELP_TEXT = "用法：/省流 链接、BV/AV 编号，或 /省流 群聊；管理员可私聊 /省流 登录。"
 
 
-def format_summary(summary: SummaryResult, *, show_source: bool = True) -> str:
-    lines = [summary.title, summary.overview]
-    lines.extend(f"- {point}" for point in summary.key_points)
+def _summary_sections(summary: SummaryResult, show_source: bool) -> list[str]:
+    sections = [f"{summary.title}\n{summary.overview}"]
+    if summary.key_points:
+        sections.append("\n".join(f"- {point}" for point in summary.key_points))
+    lines = []
     if summary.action_items:
         lines.append("行动项：")
         lines.extend(f"- {item}" for item in summary.action_items)
     if summary.open_questions:
         lines.append("待确认：")
         lines.extend(f"- {question}" for question in summary.open_questions)
+    if lines:
+        sections.append("\n".join(lines))
+    lines = []
     if summary.coverage_note:
         lines.append(f"覆盖说明：{summary.coverage_note}")
     if show_source and summary.source_url:
         lines.append(f"来源：{summary.source_url}")
-    return "\n".join(lines)
+    if lines:
+        sections.append("\n".join(lines))
+    return sections
+
+
+def format_summary(summary: SummaryResult, *, show_source: bool = True) -> str:
+    return "\n".join(_summary_sections(summary, show_source))
+
+
+def build_forward_nodes(
+    summary: SummaryResult, *, show_source: bool = True, user_id: str = "", nickname: str = "省流助手",
+) -> list[dict[str, Any]]:
+    return [
+        {"user_id": user_id, "user_nickname": nickname, "content": [{"type": "text", "content": section}]}
+        for section in _summary_sections(summary, show_source)
+    ]
 
 
 class TldrPlugin(MaiBotPlugin):
@@ -145,12 +165,30 @@ class TldrPlugin(MaiBotPlugin):
         except Exception:
             self.ctx.logger.warning("B 站登录结果发送失败")
 
-    async def _send_summary(self, summary: SummaryResult, stream_id: str) -> tuple[bool, str]:
+    async def _send_text_or_forward(
+        self, summary: SummaryResult, text: str, stream_id: str, *, account_id: str = "",
+    ) -> tuple[bool, str]:
+        card = cast(TldrConfig, self.config).card
+        if card.forward_long_text and len(text) > card.forward_threshold_chars and hasattr(self.ctx.send, "forward"):
+            nodes = build_forward_nodes(summary, show_source=card.show_source_text, user_id=account_id)
+            try:
+                result = await self.ctx.send.forward(
+                    nodes, stream_id, return_details=True, processed_plain_text=f"[省流转发] {summary.title}",
+                )
+            except Exception as exc:
+                self.ctx.logger.warning("省流合并转发失败，回退为普通文字：%s", type(exc).__name__)
+            else:
+                if result is True or (isinstance(result, dict) and result.get("sent") is True):
+                    return True, text
+                self.ctx.logger.warning("省流合并转发未送达，回退为普通文字")
+        sent = await self.ctx.send.text(text, stream_id)
+        return bool(sent), text if sent else ""
+
+    async def _send_summary(self, summary: SummaryResult, stream_id: str, *, account_id: str = "") -> tuple[bool, str]:
         settings = cast(TldrConfig, self.config)
         text = format_summary(summary, show_source=settings.card.show_source_text)
         if not settings.card.enabled:
-            sent = await self.ctx.send.text(text, stream_id)
-            return bool(sent), text if sent else ""
+            return await self._send_text_or_forward(summary, text, stream_id, account_id=account_id)
         try:
             image = await self._renderer.render_png(
                 self.ctx, summary, width=settings.card.width,
@@ -171,8 +209,7 @@ class TldrPlugin(MaiBotPlugin):
             delivered = result is True or (isinstance(result, dict) and result.get("sent") is True)
             if delivered:
                 return True, text
-        sent = await self.ctx.send.text(text, stream_id)
-        return bool(sent), text if sent else ""
+        return await self._send_text_or_forward(summary, text, stream_id, account_id=account_id)
 
     @property
     def _renderer(self):
@@ -248,7 +285,8 @@ class TldrPlugin(MaiBotPlugin):
             return bool(sent), HELP_TEXT if sent else "", 2 if sent else 0
         try:
             summary = await self._run(target, stream_id)
-            sent, reply = await self._send_summary(summary, stream_id)
+            account_id = str(kwargs.get("account_id") or "")
+            sent, reply = await self._send_summary(summary, stream_id, account_id=account_id)
             return (True, reply, 2) if sent else (False, "", 0)
         except RateLimited:
             return False, "", 0
@@ -284,6 +322,7 @@ class TldrPlugin(MaiBotPlugin):
             route = route_target(target, settings.sources)
             if route.source_type is SourceType.CHAT: return
             if route.source_type is SourceType.BILIBILI and not settings.trigger.auto_link_bilibili: return
+            if route.source_type is SourceType.XIAOHEIHE and not settings.trigger.auto_link_xiaoheihe: return
             if route.source_type is SourceType.GITHUB and not settings.trigger.auto_link_github: return
             if route.source_type is SourceType.WEB and not settings.trigger.auto_link_web: return
             group_info = message.get("group_info") or (info.get("group_info") if isinstance(info, dict) else {}) or {}
@@ -303,7 +342,7 @@ class TldrPlugin(MaiBotPlugin):
             msg_id = str(message.get("message_id") or "")
             if msg_id and not self._auto_seen.remember_once((stream_id, msg_id), True, ttl_seconds=300):
                 return
-            await self._send_summary(await self._run(target, stream_id), stream_id)
+            await self._send_summary(await self._run(target, stream_id), stream_id, account_id=account_id)
         except TldrError as err:
             self.ctx.logger.info("auto link skipped: %s",err.log_fields())
         except Exception as err:

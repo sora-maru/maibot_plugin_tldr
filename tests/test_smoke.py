@@ -24,6 +24,7 @@ from tldr_core.extractors import (
     ExtractorNotReady,
     GitHubExtractor,
     WebExtractor,
+    XiaoheiheExtractor,
 )
 from tldr_core.renderer import CardRenderer
 from tldr_core.summarizer import Summarizer, plan_chunks
@@ -90,7 +91,7 @@ def test_manifest_and_sdk_components():
     assert manifest["plugin_type"] == "tool"
     assert manifest["i18n"]["default_locale"] == "zh-CN"
     assert set(manifest["capabilities"]) == {
-        "send.text", "send.hybrid", "render.html2png", "llm.generate",
+        "send.text", "send.hybrid", "send.forward", "render.html2png", "llm.generate",
         "message.get_recent", "message.get_by_time_in_chat", "message.build_readable",
         "chat.open_session",
     }
@@ -170,7 +171,7 @@ def test_models_and_extractor_placeholders():
     summary = SummaryResult(source_type=content.source_type, title=content.title, overview="概览", key_points=["要点"])
     assert summary.model_dump(mode="json")["key_points"] == ["要点"]
 
-    extractors = (BilibiliExtractor(), WebExtractor(), GitHubExtractor(), ChatExtractor())
+    extractors = (BilibiliExtractor(), WebExtractor(), GitHubExtractor(), ChatExtractor(), XiaoheiheExtractor())
     assert {extractor.source_type for extractor in extractors} == set(SourceType)
     for extractor in extractors:
         assert isinstance(extractor, BaseExtractor)

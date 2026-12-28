@@ -57,6 +57,7 @@ class TriggerSettings(PluginConfigBase):
 
     auto_link_enabled: bool = Field(default=True, description="是否启用群聊与私聊中的自动链接省流。", json_schema_extra={"label": "启用自动链接省流"})
     auto_link_bilibili: bool = Field(default=True, description="是否自动处理哔哩哔哩视频、小程序和分享链接。", json_schema_extra={"label": "自动省流 B 站与小程序"})
+    auto_link_xiaoheihe: bool = Field(default=True, description="是否自动处理小黑盒帖子和分享链接。", json_schema_extra={"label": "自动省流小黑盒帖子"})
     auto_link_github: bool = Field(default=True, description="是否自动处理 GitHub 仓库链接。", json_schema_extra={"label": "自动省流 GitHub 仓库"})
     auto_link_web: bool = Field(default=True, description="是否自动处理普通网页链接。", json_schema_extra={"label": "自动省流普通网页"})
 
@@ -66,6 +67,7 @@ class SourceSettings(PluginConfigBase):
 
     __ui_label__ = "数据源开关"
     __ui_order__ = 2
+    model_config = {"hide_input_in_errors": True}
 
     bilibili_enabled: bool = Field(
         default=True, description="允许处理哔哩哔哩视频编号和分享链接。",
@@ -78,6 +80,15 @@ class SourceSettings(PluginConfigBase):
     bilibili_sessdata: str = Field(
         default="", description="可选的 B 站 SESSDATA；优先级低于扫码和共用登录状态。",
         json_schema_extra={"label": "B 站 SESSDATA（可选）", "x-widget": "password"},
+    )
+    xiaoheihe_enabled: bool = Field(
+        default=True, description="允许读取小黑盒公开帖子与资讯链接。",
+        json_schema_extra={"label": "启用小黑盒帖子"},
+    )
+    xiaoheihe_token: str = Field(
+        default="", max_length=512, repr=False,
+        description="可选的小黑盒 x_xhh_tokenid Cookie；留空默认免登录读取正文，填写后可尝试补充热门评论。",
+        json_schema_extra={"label": "小黑盒 Token（可选）", "x-widget": "password", "placeholder": "留空即可免登录读取帖子正文"},
     )
     web_enabled: bool = Field(
         default=True, description="允许抽取公开网页的正文。", json_schema_extra={"label": "启用通用网页"}
@@ -218,6 +229,14 @@ class CardSettings(PluginConfigBase):
         default=True,
         description="在发送消息末尾附带「来源：链接」文字；关闭后卡片模式仅发图片，纯文本模式也不附带来源行。",
         json_schema_extra={"label": "消息末尾附带来源文字"},
+    )
+    forward_long_text: bool = Field(
+        default=True, description="纯文本摘要或卡片降级为文字时，若字数超过阈值则改用合并转发消息发送（不支持转发的平台自动回退为普通文字）。",
+        json_schema_extra={"label": "长文本改用合并转发"},
+    )
+    forward_threshold_chars: int = Field(
+        default=200, ge=50, le=2000, description="触发合并转发的文字长度阈值（字）；仅在开启「长文本改用合并转发」时生效。",
+        json_schema_extra={"label": "合并转发字数阈值（字）"},
     )
 
 

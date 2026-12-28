@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 class SourceType(str, Enum):
     BILIBILI = "bilibili"
+    XIAOHEIHE = "xiaoheihe"
     WEB = "web"
     GITHUB = "github"
     CHAT = "chat"

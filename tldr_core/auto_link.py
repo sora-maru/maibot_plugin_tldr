@@ -8,13 +8,14 @@ from urllib.parse import urlsplit
 
 _URL_RE = re.compile(r"https?://[^\s<>]+", re.I)
 _ID_RE = re.compile(r"\b(?:BV[0-9A-Za-z]{10}|av\d+)\b", re.I)
-_TRAILING = "\uff09)]\u3001\u3002,\"' >"
+_TRAILING = "\uff09)]\u3001\u3002，,\"' >"
 _SKIP_KEYS = {"icon", "preview"}
 _SKIP_HOSTS = {"m.q.qq.com", "open.gtimg.cn"}
 _IMAGE_EXT = re.compile(r"\.(?:jpg|jpeg|png|webp|gif)(?:$|[?#])", re.I)
 
 
 def _clean(value: str) -> str | None:
+    value = re.sub(r"&(?:[A-Za-z0-9]+|#\d+|#[xX][0-9a-fA-F]+);", lambda match: html.unescape(match[0]), value)
     value = value.strip().rstrip(_TRAILING)
     if not value:
         return None
