@@ -6,7 +6,7 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
-_URL_RE = re.compile(r"https?://[^\s<>，！；]+", re.I)
+_URL_RE = re.compile(r"https?://[^\s<>，！；。？】）》、]+", re.I)
 _ID_RE = re.compile(r"\b(?:BV[0-9A-Za-z]{10}|av\d+)\b", re.I)
 _TRAILING = "\uff09)]\u3001\u3002，！；,\"' >"
 _SKIP_KEYS = {"icon", "preview"}

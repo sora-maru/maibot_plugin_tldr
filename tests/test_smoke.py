@@ -23,10 +23,12 @@ from tldr_core.extractors import (
     ExtractionRequest,
     ExtractorNotReady,
     GitHubExtractor,
+    NgaExtractor,
     WebExtractor,
     XiaoheiheExtractor,
     XiaohongshuExtractor,
 )
+from tldr_core.http_safe import SafeHttpClient
 from tldr_core.renderer import CardRenderer
 from tldr_core.summarizer import Summarizer, plan_chunks
 
@@ -176,7 +178,10 @@ def test_models_and_extractor_placeholders():
     summary = SummaryResult(source_type=content.source_type, title=content.title, overview="概览", key_points=["要点"])
     assert summary.model_dump(mode="json")["key_points"] == ["要点"]
 
-    extractors = (BilibiliExtractor(), WebExtractor(), GitHubExtractor(), ChatExtractor(), XiaoheiheExtractor(), XiaohongshuExtractor())
+    extractors = (
+        BilibiliExtractor(), WebExtractor(), GitHubExtractor(), ChatExtractor(),
+        XiaoheiheExtractor(), XiaohongshuExtractor(), NgaExtractor(SafeHttpClient()),
+    )
     assert {extractor.source_type for extractor in extractors} == set(SourceType)
     for extractor in extractors:
         assert isinstance(extractor, BaseExtractor)

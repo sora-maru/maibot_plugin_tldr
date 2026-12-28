@@ -69,6 +69,11 @@ def route_target(target: str, settings: Any, *, trusted_stream_id: str = "", tru
         raise UnsupportedSource(stage="route")
     normalized = value if has_protocol or is_video_id else "https://" + value
     parsed = urlsplit(normalized)
+    from .extractors.nga import NGA_HOSTS, NgaExtractor
+    if (parsed.hostname or "").rstrip(".") in NGA_HOSTS:
+        if not getattr(settings, "nga_enabled", True):
+            raise PermissionDenied(source_type="nga", stage="route")
+        return Route(SourceType.NGA, NgaExtractor.normalize(normalized).url)
     if any(_host_is(parsed.hostname, domain) for domain in ("xiaohongshu.com", "rednote.com", "xhslink.com", "xhslink.cn")):
         if not getattr(settings, "xiaohongshu_enabled", True):
             raise PermissionDenied(source_type="xiaohongshu", stage="route")

@@ -336,6 +336,7 @@ class TldrPlugin(MaiBotPlugin):
             route = route_target(target, settings.sources)
             if route.source_type is SourceType.CHAT: return
             if route.source_type is SourceType.BILIBILI and not settings.trigger.auto_link_bilibili: return
+            if route.source_type is SourceType.NGA and not settings.trigger.auto_link_nga: return
             if route.source_type is SourceType.XIAOHEIHE and not settings.trigger.auto_link_xiaoheihe: return
             if route.source_type is SourceType.XIAOHONGSHU and not settings.trigger.auto_link_xiaohongshu: return
             if route.source_type is SourceType.GITHUB and not settings.trigger.auto_link_github: return

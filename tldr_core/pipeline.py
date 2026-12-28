@@ -9,7 +9,7 @@ from .cache import MemoryCache
 from .errors import RateLimited, UnsupportedSource
 from .extractors import (
     BilibiliExtractor, ChatExtractor, ExtractionRequest, GitHubExtractor, WebExtractor, XiaoheiheExtractor,
-    XiaohongshuExtractor,
+    NgaExtractor, XiaohongshuExtractor,
 )
 from .http_safe import SafeHttpClient
 from .models import ExtractedContent, SourceType, SummaryResult
@@ -29,6 +29,8 @@ def _network_options(settings: Any) -> dict[str, Any]:
 class TldrPipeline:
     @staticmethod
     def _canonical_route_key(route: Route) -> str:
+        if route.source_type is SourceType.NGA:
+            return NgaExtractor.normalize(route.target).key
         if route.source_type is SourceType.BILIBILI:
             from .extractors.bilibili import BilibiliExtractor
             video_id, page, _ = BilibiliExtractor.normalize(route.target)
@@ -87,6 +89,8 @@ class TldrPipeline:
         return route_target(target, self.settings.sources, trusted_stream_id=stream_id, trusted_group_id=group_id)
 
     def _extractor(self, route: Route) -> Any:
+        if route.source_type is SourceType.NGA:
+            return NgaExtractor(self._http, settings=self.settings.sources)
         if route.source_type is SourceType.BILIBILI:
             return self._bilibili
         if route.source_type is SourceType.XIAOHEIHE:
@@ -103,8 +107,10 @@ class TldrPipeline:
 
     def _cache_route_key(self, ctx: Any, route: Route) -> str:
         route_key = self._canonical_route_key(route)
-        if route.source_type in (SourceType.XIAOHEIHE, SourceType.XIAOHONGSHU):
-            if route.source_type is SourceType.XIAOHONGSHU:
+        if route.source_type in (SourceType.NGA, SourceType.XIAOHEIHE, SourceType.XIAOHONGSHU):
+            if route.source_type is SourceType.NGA:
+                token = NgaExtractor.cookie_value(self.settings.sources)
+            elif route.source_type is SourceType.XIAOHONGSHU:
                 token = XiaohongshuExtractor.cookie_value(self.settings.sources)
             else:
                 token = XiaoheiheExtractor.token_value(self.settings.sources)

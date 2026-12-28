@@ -57,6 +57,7 @@ class TriggerSettings(PluginConfigBase):
 
     auto_link_enabled: bool = Field(default=True, description="是否启用群聊与私聊中的自动链接省流。", json_schema_extra={"label": "启用自动链接省流"})
     auto_link_bilibili: bool = Field(default=True, description="是否自动处理哔哩哔哩视频、小程序和分享链接。", json_schema_extra={"label": "自动省流 B 站与小程序"})
+    auto_link_nga: bool = Field(default=True, description="是否自动处理 NGA 论坛帖子链接。", json_schema_extra={"label": "自动省流 NGA 帖子"})
     auto_link_xiaoheihe: bool = Field(default=True, description="是否自动处理小黑盒帖子和分享链接。", json_schema_extra={"label": "自动省流小黑盒帖子"})
     auto_link_xiaohongshu: bool = Field(default=True, description="是否自动处理小红书笔记和分享短链。", json_schema_extra={"label": "自动省流小红书笔记"})
     auto_link_github: bool = Field(default=True, description="是否自动处理 GitHub 仓库链接。", json_schema_extra={"label": "自动省流 GitHub 仓库"})
@@ -81,6 +82,12 @@ class SourceSettings(PluginConfigBase):
     bilibili_sessdata: str = Field(
         default="", description="可选的 B 站 SESSDATA；优先级低于扫码和共用登录状态。",
         json_schema_extra={"label": "B 站 SESSDATA（可选）", "x-widget": "password"},
+    )
+    nga_enabled: bool = Field(default=True, description="允许读取 NGA 公开版块帖子与楼层链接。", json_schema_extra={"label": "启用 NGA 帖子"})
+    nga_cookie: str = Field(
+        default="", max_length=2048, repr=False,
+        description="可选的 NGA 网页 Cookie（如 ngaPassportUid=...; ngaPassportCid=...）；留空默认免登录读取公开版块，填写后可读取水区等需登录版块。",
+        json_schema_extra={"label": "NGA Cookie（可选）", "x-widget": "password", "placeholder": "留空即可免登录读取公开版块"},
     )
     xiaoheihe_enabled: bool = Field(
         default=True, description="允许读取小黑盒公开帖子与资讯链接。",
