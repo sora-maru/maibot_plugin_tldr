@@ -62,6 +62,12 @@ def route_target(target: str, settings: Any, *, trusted_stream_id: str = "") -> 
         raise UnsupportedSource(stage="route")
     normalized = value if has_protocol or is_video_id else "https://" + value
     parsed = urlsplit(normalized)
+    if any(_host_is(parsed.hostname, domain) for domain in ("xiaohongshu.com", "rednote.com", "xhslink.com", "xhslink.cn")):
+        if not getattr(settings, "xiaohongshu_enabled", True):
+            raise PermissionDenied(source_type="xiaohongshu", stage="route")
+        from .extractors.xiaohongshu import XiaohongshuExtractor
+        XiaohongshuExtractor.normalize(normalized)
+        return Route(SourceType.XIAOHONGSHU, normalized)
     if _host_is(parsed.hostname, "xiaoheihe.cn"):
         if not getattr(settings, "xiaoheihe_enabled", True):
             raise PermissionDenied(source_type="xiaoheihe", stage="route")

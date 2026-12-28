@@ -58,6 +58,7 @@ class TriggerSettings(PluginConfigBase):
     auto_link_enabled: bool = Field(default=True, description="是否启用群聊与私聊中的自动链接省流。", json_schema_extra={"label": "启用自动链接省流"})
     auto_link_bilibili: bool = Field(default=True, description="是否自动处理哔哩哔哩视频、小程序和分享链接。", json_schema_extra={"label": "自动省流 B 站与小程序"})
     auto_link_xiaoheihe: bool = Field(default=True, description="是否自动处理小黑盒帖子和分享链接。", json_schema_extra={"label": "自动省流小黑盒帖子"})
+    auto_link_xiaohongshu: bool = Field(default=True, description="是否自动处理小红书笔记和分享短链。", json_schema_extra={"label": "自动省流小红书笔记"})
     auto_link_github: bool = Field(default=True, description="是否自动处理 GitHub 仓库链接。", json_schema_extra={"label": "自动省流 GitHub 仓库"})
     auto_link_web: bool = Field(default=True, description="是否自动处理普通网页链接。", json_schema_extra={"label": "自动省流普通网页"})
 
@@ -89,6 +90,15 @@ class SourceSettings(PluginConfigBase):
         default="", max_length=512, repr=False,
         description="可选的小黑盒 x_xhh_tokenid Cookie；留空默认免登录读取正文，填写后可尝试补充热门评论。",
         json_schema_extra={"label": "小黑盒 Token（可选）", "x-widget": "password", "placeholder": "留空即可免登录读取帖子正文"},
+    )
+    xiaohongshu_enabled: bool = Field(
+        default=True, description="允许读取小红书公开笔记与分享链接。",
+        json_schema_extra={"label": "启用小红书笔记"},
+    )
+    xiaohongshu_cookie: str = Field(
+        default="", max_length=2048, repr=False,
+        description="可选的小红书网页 Cookie；留空默认免登录读取带分享令牌的公开笔记，填写后可提升无令牌或风控链接的成功率。",
+        json_schema_extra={"label": "小红书 Cookie（可选）", "x-widget": "password", "placeholder": "留空即可免登录读取分享笔记"},
     )
     web_enabled: bool = Field(
         default=True, description="允许抽取公开网页的正文。", json_schema_extra={"label": "启用通用网页"}

@@ -329,6 +329,7 @@ class TldrPlugin(MaiBotPlugin):
             if route.source_type is SourceType.CHAT: return
             if route.source_type is SourceType.BILIBILI and not settings.trigger.auto_link_bilibili: return
             if route.source_type is SourceType.XIAOHEIHE and not settings.trigger.auto_link_xiaoheihe: return
+            if route.source_type is SourceType.XIAOHONGSHU and not settings.trigger.auto_link_xiaohongshu: return
             if route.source_type is SourceType.GITHUB and not settings.trigger.auto_link_github: return
             if route.source_type is SourceType.WEB and not settings.trigger.auto_link_web: return
             group_info = message.get("group_info") or (info.get("group_info") if isinstance(info, dict) else {}) or {}

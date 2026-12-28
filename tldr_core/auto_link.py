@@ -6,9 +6,9 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
-_URL_RE = re.compile(r"https?://[^\s<>]+", re.I)
+_URL_RE = re.compile(r"https?://[^\s<>，！；]+", re.I)
 _ID_RE = re.compile(r"\b(?:BV[0-9A-Za-z]{10}|av\d+)\b", re.I)
-_TRAILING = "\uff09)]\u3001\u3002，,\"' >"
+_TRAILING = "\uff09)]\u3001\u3002，！；,\"' >"
 _SKIP_KEYS = {"icon", "preview"}
 _SKIP_HOSTS = {"m.q.qq.com", "open.gtimg.cn"}
 _IMAGE_EXT = re.compile(r"\.(?:jpg|jpeg|png|webp|gif)(?:$|[?#])", re.I)
@@ -75,7 +75,7 @@ def extract_auto_link_target(message: dict[str, Any]) -> str | None:
     found = _scan_card(raw)
     if found:
         return found
-    for field in ("processed_plain_text", "text", "message"):
+    for field in ("processed_plain_text", "text", "message", "raw_message"):
         text = message.get(field)
         if not isinstance(text, str):
             continue

@@ -1,9 +1,9 @@
 {
   "manifest_version": 2,
   "id": "github.sora-maru.tldr",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "name": "MaiBot 长内容省流助手",
-  "description": "通过 /省流、@机器人 省流、自动链接或 summarize_content 工具归纳哔哩哔哩、小黑盒帖子、网页、GitHub 与授权群聊历史，支持图片卡片、长文本合并转发及普通文字回退。",
+  "description": "通过 /省流、@机器人 省流、自动链接或 summarize_content 工具归纳哔哩哔哩、小黑盒帖子、小红书笔记与分享短链、网页、GitHub 与授权群聊历史，支持图片卡片、长文本合并转发及普通文字回退。",
   "author": {
     "name": "sora-maru",
     "url": "https://github.com/sora-maru"

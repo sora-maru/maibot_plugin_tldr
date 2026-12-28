@@ -9,6 +9,7 @@ from .cache import MemoryCache
 from .errors import RateLimited, UnsupportedSource
 from .extractors import (
     BilibiliExtractor, ChatExtractor, ExtractionRequest, GitHubExtractor, WebExtractor, XiaoheiheExtractor,
+    XiaohongshuExtractor,
 )
 from .http_safe import SafeHttpClient
 from .models import ExtractedContent, SourceType, SummaryResult
@@ -35,6 +36,12 @@ class TldrPipeline:
         if route.source_type is SourceType.XIAOHEIHE:
             link_id, _ = XiaoheiheExtractor.normalize(route.target)
             return f"xiaoheihe:{link_id}"
+        if route.source_type is SourceType.XIAOHONGSHU:
+            note_id, _, _, url = XiaohongshuExtractor.normalize(route.target)
+            if note_id == "short":
+                parsed = urlsplit(url)
+                return f"xiaohongshu:short:{parsed.hostname}{parsed.path}"
+            return f"xiaohongshu:{note_id}"
         if route.source_type is SourceType.GITHUB:
             parsed = urlsplit(route.target if "://" in route.target else f"https://{route.target}")
             parts = [part for part in parsed.path.split("/") if part]
@@ -84,6 +91,8 @@ class TldrPipeline:
             return self._bilibili
         if route.source_type is SourceType.XIAOHEIHE:
             return XiaoheiheExtractor(self._http, settings=self.settings.sources)
+        if route.source_type is SourceType.XIAOHONGSHU:
+            return XiaohongshuExtractor(self._http, settings=self.settings.sources)
         if route.source_type is SourceType.GITHUB:
             return GitHubExtractor(self._http)
         if route.source_type is SourceType.CHAT:
@@ -94,8 +103,11 @@ class TldrPipeline:
 
     def _cache_route_key(self, ctx: Any, route: Route) -> str:
         route_key = self._canonical_route_key(route)
-        if route.source_type is SourceType.XIAOHEIHE:
-            token = XiaoheiheExtractor.token_value(self.settings.sources)
+        if route.source_type in (SourceType.XIAOHEIHE, SourceType.XIAOHONGSHU):
+            if route.source_type is SourceType.XIAOHONGSHU:
+                token = XiaohongshuExtractor.cookie_value(self.settings.sources)
+            else:
+                token = XiaoheiheExtractor.token_value(self.settings.sources)
             fingerprint = hashlib.sha256(token.encode()).hexdigest()[:24] if token else "anonymous"
             return f"{route_key}:{fingerprint}"
         if route.source_type is SourceType.BILIBILI:
