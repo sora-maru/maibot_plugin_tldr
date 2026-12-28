@@ -68,7 +68,10 @@ def _author(post: dict, users: dict) -> str:
     uid = str(post.get("authorid", ""))
     user = users.get(uid)
     name = post.get("author") or (user.get("username") if isinstance(user, dict) else None)
-    name = str(name or (f"UID:{uid}" if uid else "未知"))
+    name = str(name or "").strip()
+    if _number(uid) < 0 and (not name or name.startswith("UID:")):
+        return "匿名用户"
+    name = name or (f"UID:{uid}" if uid else "未知")
     return "匿名用户" if name.startswith("#anony_") else name
 
 
@@ -143,7 +146,9 @@ class NgaExtractor(BaseExtractor):
                 raise ValueError
             payload = json.loads(response["body"])
             error = payload.get("error")
-            if re.search(r"未登录|请先登录|访客不能直接访问|权限|无权", f"{error} {payload.get('msg', '')}"):
+            if payload.get("code") in (12, "12") or re.search(
+                r"未登录|请先登录|访客不能直接访问|权限|无权", f"{error} {payload.get('msg', '')}"
+            ):
                 raise PermissionDenied(source_type="nga", stage="fetch")
             if error or payload.get("code") not in (None, 0, "0"):
                 raise ValueError
@@ -166,13 +171,27 @@ class NgaExtractor(BaseExtractor):
         forum = data.get("__F") or {}
         users = data.get("__U") or {}
         tid = _number(thread.get("tid"))
-        if not target.tid and tid > 0 and not any(str(post.get("lou")) == "0" for post in posts):
-            first = await self._fetch(tid=str(tid))
-            existing = {str(post.get("pid")) for post in posts if post.get("pid")}
-            posts.extend(post for post in _rows(first["__R"]) if str(post.get("pid")) not in existing)
-            thread = {**(first.get("__T") or {}), **thread}
-            forum = forum or first.get("__F") or {}
-            users = {**(first.get("__U") or {}), **users}
+        existing = {str(post.get("pid")) for post in posts if post.get("pid") is not None}
+        supplement = {}
+        try:
+            if target.tid and target.pid and target.pid not in existing:
+                floor_data = await self._fetch(pid=target.pid)
+                floor_tid = (floor_data.get("__T") or {}).get("tid")
+                if not floor_tid or str(floor_tid) == target.tid:
+                    supplement = floor_data
+            elif not target.tid and tid > 0 and not any(str(post.get("lou")) == "0" for post in posts):
+                supplement = await self._fetch(tid=str(tid))
+        except SourceUnavailable:
+            supplement = {}
+        if supplement:
+            for post in _rows(supplement["__R"]):
+                pid = str(post.get("pid"))
+                if pid not in existing and (not target.tid or pid == target.pid):
+                    posts.append(post)
+                    existing.add(pid)
+            thread = {**(supplement.get("__T") or {}), **thread}
+            forum = forum or supplement.get("__F") or {}
+            users = {**(supplement.get("__U") or {}), **users}
 
         main = next((post for post in posts if str(post.get("lou")) == "0"), None)
         title = _clean(thread.get("subject")) or "NGA 玩家社区帖子"
@@ -220,9 +239,9 @@ class NgaExtractor(BaseExtractor):
             raise InsufficientContent(source_type="nga", stage="extract")
         notes = []
         if not main:
-            notes.append("未读取主楼")
+            notes.append("未能读取主楼")
         if target.pid and not found:
-            notes.append("未读取指定楼层")
+            notes.append("未能读取指定楼层")
         if len(selected) + bool(main) == 1:
             notes.append("仅读取单楼")
         if total > len(selected) or len(posts) > len(selected) + bool(main):

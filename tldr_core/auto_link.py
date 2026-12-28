@@ -6,9 +6,11 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
-_URL_RE = re.compile(r"https?://[^\s<>，！；。？】）》、]+", re.I)
+from .extractors.nga import NGA_HOSTS
+
+_URL_RE = re.compile(r"https?://[^\s<>，！；]+", re.I)
 _ID_RE = re.compile(r"\b(?:BV[0-9A-Za-z]{10}|av\d+)\b", re.I)
-_TRAILING = "\uff09)]\u3001\u3002，！；,\"' >"
+_TRAILING = "\uff09)]\u3001\u3002，！；？】》”’,\"' >"
 _SKIP_KEYS = {"icon", "preview"}
 _SKIP_HOSTS = {"m.q.qq.com", "open.gtimg.cn"}
 _IMAGE_EXT = re.compile(r"\.(?:jpg|jpeg|png|webp|gif)(?:$|[?#])", re.I)
@@ -21,6 +23,8 @@ def _clean(value: str) -> str | None:
         return None
     if value.lower().startswith(("http://", "https://")):
         parsed = urlsplit(value)
+        if parsed.hostname in NGA_HOSTS and parsed.path == "/read.php":
+            value = re.split(r"[。？】）》、”’]", value, maxsplit=1)[0]
         if (parsed.hostname or "").lower() in _SKIP_HOSTS or _IMAGE_EXT.search(value):
             return None
     return value

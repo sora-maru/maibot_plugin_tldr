@@ -107,6 +107,42 @@ def test_target_present(target):
     assert "楼主：匿名用户" in result.text and "指定楼层" in result.text
 
 
+@pytest.mark.parametrize("suffix, page", [("&pid=82", ""), ("&page=3#pid82", "&page=3")])
+def test_cross_page_floor(suffix, page):
+    front = {"pid": 12, "lou": 1, "content": "前排内容"}
+    result, calls = extract(response([MAIN, front], replies=2), response({"1": front, "2": REPLY}),
+                            target=THREAD + suffix)
+    assert [call.args[0] for call in calls] == [THREAD + "&__output=11" + page, FLOOR + "&__output=11"]
+    assert "指定楼层" in result.text and "主楼内容" in result.text
+    assert result.text.count("目标内容") == result.text.count("前排内容") == 1
+    assert not result.partial
+
+
+def test_cross_page_rejects_unrelated_thread():
+    result, _ = extract(response([MAIN]), response([REPLY], tid=123), target=THREAD + "#pid82")
+    assert "目标内容" not in result.text and "指定楼层" in result.coverage_note
+
+
+@pytest.mark.parametrize("target, initial, kept, missing", [
+    (THREAD + "&pid=82", MAIN, "主楼内容", "指定楼层"),
+    (FLOOR, REPLY, "目标内容", "主楼"),
+])
+def test_supplement_unavailable(target, initial, kept, missing):
+    result, calls = extract(response([initial]), {"status": 503}, target=target)
+    assert len(calls) == 2 and kept in result.text
+    assert result.partial and missing in result.coverage_note
+    if target == FLOOR:
+        assert "指定楼层" in result.text
+
+
+@pytest.mark.parametrize("uid, name, expected", [
+    (-123, None, "匿名用户"), ("-123", "UID:-123", "匿名用户"), (-123, "可见昵称", "可见昵称"),
+])
+def test_negative_author(uid, name, expected):
+    result, _ = extract(response([MAIN, dict(REPLY, authorid=uid, author=name)]))
+    assert expected in result.text and "UID:-123" not in result.text
+
+
 def test_single_floor_and_cookie_filter():
     result, calls = extract(response([REPLY], tid=None), target=FLOOR, cookie="key=value\r\nX-Test: 1")
     assert result.partial and "单楼" in result.coverage_note
@@ -129,6 +165,7 @@ def test_cache():
     ({"status": 401}, PermissionDenied), ({"status": 403}, PermissionDenied), ({"status": 429}, RateLimited),
     ({"body": '{"error":["1:未登录"]}'}, PermissionDenied), ({"body": '{"code":12,"msg":"未登录"}'}, PermissionDenied),
     ({"body": '{"error":["访客不能直接访问"]}'}, PermissionDenied), ({"body": '{"error":["权限不足"]}'}, PermissionDenied),
+    ({"body": '{"code":12}'}, PermissionDenied), ({"body": '{"code":"12","msg":"login"}'}, PermissionDenied),
     ({"body": '{"error":["帖子已删除"]}'}, SourceUnavailable), ({"status": 500}, SourceUnavailable),
     ({"body": "<html>"}, SourceUnavailable), ({"body": "{}"}, SourceUnavailable),
     (response([dict(MAIN, content="[img]x[/img]"), dict(REPLY, content="[s:笑]<br>")]), InsufficientContent),
@@ -141,11 +178,17 @@ def test_errors(reply, expected):
     assert "private" not in str(error.value.log_fields()) + repr(error.value)
 
 
-@pytest.mark.parametrize("error", [PermissionDenied(), asyncio.CancelledError()])
-def test_propagates_on_second_request(error):
+@pytest.mark.parametrize("target, initial", [(FLOOR, REPLY), (THREAD + "#pid82", MAIN)])
+@pytest.mark.parametrize("error", [PermissionDenied(), RateLimited(), asyncio.CancelledError()])
+def test_propagates_on_second_request(error, target, initial):
     with pytest.raises(type(error)) as raised:
-        extract(response([REPLY]), error, target=FLOOR)
+        extract(response([initial]), error, target=target)
     assert raised.value is error
+
+
+def test_web_url_with_chinese_punctuation():
+    url = "https://example.org/攻略（上篇）/【目录】/《游戏》/正文"
+    assert extract_auto_link_target({"text": f"请看：{url}。”"}) == url
 
 
 def test_share_trigger_and_settings():
