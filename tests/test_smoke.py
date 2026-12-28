@@ -45,13 +45,19 @@ def test_default_config_and_chinese_schema():
     assert all(defaults["trigger"][name] is True for name in ("auto_link_enabled", "auto_link_bilibili", "auto_link_github", "auto_link_web"))
     assert defaults["sources"]["chat_enabled"] is False
     assert defaults["sources"]["chat_allowed_streams"] == []
+    assert defaults["network"] == {"proxy_url": "", "timeout_seconds": 10, "retry_count": 2}
+    legacy = {key: value for key, value in defaults.items() if key != "network"}
+    assert TldrConfig.model_validate(legacy).model_dump() == defaults
     assert defaults["summary"]["task_name"] == "utils"
 
     sections = plugin.get_webui_config_schema()["sections"]
     assert [section["title"] for section in sections.values()] == [
-        "基础设置", "触发与限流", "数据源开关", "摘要模型与提示词", "卡片输出样式",
+        "基础设置", "触发与限流", "数据源开关", "网络与代理", "摘要模型与提示词", "卡片输出样式",
     ]
-    assert [section["order"] for section in sections.values()] == list(range(5))
+    assert [section["order"] for section in sections.values()] == list(range(6))
+    network = sections["network"]["fields"]
+    assert [field["label"] for field in network.values()] == ["代理地址", "请求超时（秒）", "失败重试次数"]
+    assert network["proxy_url"]["placeholder"] == "例如：http://127.0.0.1:7890"
     for section in sections.values():
         assert HAN.search(section["description"])
         for field in section["fields"].values():
@@ -65,6 +71,11 @@ def test_default_config_and_chinese_schema():
 @pytest.mark.parametrize("invalid", [
     {"trigger": {"max_concurrent": 3}},
     {"sources": {"chat_message_limit": 0}},
+    {"network": {"timeout_seconds": 1}},
+    {"network": {"timeout_seconds": 121}},
+    {"network": {"retry_count": -1}},
+    {"network": {"retry_count": 6}},
+    {"network": {"proxy_url": "http://" + "a" * 506}},
     {"summary": {"chunk_chars": 500, "chunk_overlap_chars": 500}},
     {"card": {"theme": "unknown"}},
 ])

@@ -8,7 +8,8 @@ import zlib
 from typing import Any, Awaitable, Callable
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
-from .errors import PermissionDenied, SourceUnavailable, UnsupportedSource
+from .cache import MemoryCache
+from .errors import PermissionDenied, SourceUnavailable, TldrError, UnsupportedSource
 
 MAX_REDIRECTS = 5
 MAX_RESPONSE_BYTES = 5 * 1024 * 1024
@@ -44,6 +45,21 @@ def validate_public_url(url: str) -> str:
     if literal is not None and not _public_ip(str(literal)):
         raise PermissionDenied(source_type="web", stage="url")
     return urlunsplit((parsed.scheme.lower(), parsed.netloc, parsed.path or "/", parsed.query, ""))
+
+
+def _validate_proxy_target(url: str) -> None:
+    from yarl import URL
+
+    host = (URL(url).raw_host or "").lower().rstrip(".")
+    if _public_ip(host):
+        return
+    if "." not in host or host.endswith((".localhost", ".local", ".internal")) or "%" in host:
+        raise PermissionDenied(source_type="web", stage="url")
+    try:
+        socket.inet_aton(host)
+    except OSError:
+        return
+    raise PermissionDenied(source_type="web", stage="url")
 
 
 async def resolve_public(host: str, port: int) -> list[str]:
@@ -112,22 +128,73 @@ class SafeHttpClient:
         max_redirects: int = MAX_REDIRECTS,
         max_response_bytes: int = MAX_RESPONSE_BYTES,
         max_decompressed_bytes: int = MAX_DECOMPRESSED_BYTES,
+        proxy_url: str = "",
+        timeout_seconds: float = 10.0,
+        retry_count: int = 2,
+        proxy_host_ttl_seconds: float = 600.0,
     ) -> None:
         self.fetcher = fetcher
         self.resolver = resolver
         self.max_redirects = max_redirects
         self.max_response_bytes = max_response_bytes
         self.max_decompressed_bytes = max_decompressed_bytes
+        self.proxy_host_ttl_seconds = proxy_host_ttl_seconds
+        self.proxy_url = ""
+        self._proxy_hosts: MemoryCache[bool] = MemoryCache()
+        self.update_network(proxy_url=proxy_url, timeout_seconds=timeout_seconds, retry_count=retry_count)
+
+    def update_network(
+        self, *, proxy_url: str = "", timeout_seconds: float = 10.0, retry_count: int = 2,
+    ) -> None:
+        proxy_url = proxy_url.strip()
+        if self.proxy_url != proxy_url:
+            self.clear_proxy_cache()
+        self.proxy_url = proxy_url
+        self.timeout_seconds = float(timeout_seconds)
+        self.retry_count = int(retry_count)
+
+    def clear_proxy_cache(self) -> None:
+        self._proxy_hosts = MemoryCache()
+
+    async def _fetch_hop(self, url: str, headers: dict[str, str] | None) -> dict[str, Any]:
+        import aiohttp
+
+        host = (urlsplit(url).hostname or "").lower()
+        proxy_hosts = self._proxy_hosts
+        proxy_url = self.proxy_url
+        use_proxy = bool(proxy_url and proxy_hosts.get(host))
+        total_attempts = 1 + max(0, int(self.retry_count))
+        for _ in range(total_attempts):
+            if use_proxy:
+                _validate_proxy_target(url)
+            proxy = proxy_url if use_proxy else None
+            try:
+                if self.fetcher is not None:
+                    response = await asyncio.wait_for(
+                        self._call_fetcher(url, headers, proxy), timeout=self.timeout_seconds,
+                    )
+                else:
+                    response = await self._aiohttp_fetch(url, headers, proxy)
+            except (TldrError, asyncio.CancelledError):
+                raise
+            except (TimeoutError, asyncio.TimeoutError, aiohttp.ServerTimeoutError):
+                stage = "timeout"
+            except (aiohttp.ClientError, OSError):
+                stage = "fetch"
+            else:
+                if not isinstance(response, dict):
+                    raise SourceUnavailable(source_type="web", stage="fetch")
+                if use_proxy:
+                    proxy_hosts.put(host, True, ttl_seconds=self.proxy_host_ttl_seconds)
+                return response
+            use_proxy = bool(proxy_url)
+        proxy_hosts.put(host, False, ttl_seconds=0)
+        raise SourceUnavailable(source_type="web", stage=stage)
 
     async def fetch(self, url: str, *, headers: dict[str, str] | None = None) -> dict[str, Any]:
         current = validate_public_url(url)
         for _ in range(self.max_redirects + 1):
-            if self.fetcher is not None:
-                response = await self._call_fetcher(current, headers)
-            else:
-                response = await self._aiohttp_fetch(current, headers)
-            if not isinstance(response, dict):
-                raise SourceUnavailable(source_type="web", stage="fetch")
+            response = await self._fetch_hop(current, headers)
             status = int(response.get("status", 200))
             response_headers = {str(key).lower(): str(value) for key, value in response.get("headers", {}).items()}
             location = response.get("redirect_url") or response_headers.get("location")
@@ -149,20 +216,31 @@ class SafeHttpClient:
             return response
         raise SourceUnavailable(source_type="web", stage="redirect")
 
-    async def _call_fetcher(self, url: str, headers: dict[str, str] | None) -> Any:
-        if self.resolver is not None:
-            addresses = await self.resolver(urlsplit(url).hostname or "", urlsplit(url).port or 443)
-            if any(not _public_ip(address) for address in addresses):
+    async def _call_fetcher(self, url: str, headers: dict[str, str] | None, proxy: str | None) -> Any:
+        if not proxy and self.resolver is not None:
+            parsed = urlsplit(url)
+            addresses = await self.resolver(parsed.hostname or "", parsed.port or (443 if parsed.scheme == "https" else 80))
+            if not addresses or any(not _public_ip(address) for address in addresses):
                 raise PermissionDenied(source_type="web", stage="dns")
         try:
-            result = self.fetcher(url, headers=headers)
-        except TypeError:
-            result = self.fetcher(url)
+            parameters = inspect.signature(self.fetcher).parameters
+        except (TypeError, ValueError):
+            parameters = {}
+        accepts_kwargs = any(param.kind == inspect.Parameter.VAR_KEYWORD for param in parameters.values())
+        options = {"headers": headers, "proxy": proxy}
+        if not accepts_kwargs:
+            options = {
+                name: value for name, value in options.items()
+                if name in parameters and parameters[name].kind in (
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY,
+                )
+            }
+        result = self.fetcher(url, **options)
         if inspect.isawaitable(result):
             return await result
         return result
 
-    async def _aiohttp_fetch(self, url: str, headers: dict[str, str] | None) -> dict[str, Any]:
+    async def _aiohttp_fetch(self, url: str, headers: dict[str, str] | None, proxy: str | None) -> dict[str, Any]:
         import aiohttp
 
         addresses: dict[str, list[str]] = {}
@@ -180,13 +258,17 @@ class SafeHttpClient:
                 return None
 
         self_outer = self
-        timeout = aiohttp.ClientTimeout(total=15, connect=5, sock_read=10)
-        connector = aiohttp.TCPConnector(resolver=Resolver(), use_dns_cache=False)
+        seconds = self.timeout_seconds
+        timeout = aiohttp.ClientTimeout(total=seconds, connect=seconds, sock_connect=seconds, sock_read=seconds)
+        if proxy:
+            connector = aiohttp.TCPConnector(use_dns_cache=False)
+        else:
+            connector = aiohttp.TCPConnector(resolver=Resolver(), use_dns_cache=False)
         request_headers = dict(headers or {})
         if not any(key.lower() == "accept-encoding" for key in request_headers):
             request_headers["Accept-Encoding"] = "gzip, deflate"
         async with aiohttp.ClientSession(timeout=timeout, connector=connector, auto_decompress=False) as session:
-            async with session.get(url, headers=request_headers, allow_redirects=False) as response:
+            async with session.get(url, headers=request_headers, allow_redirects=False, proxy=proxy) as response:
                 body = await self._read_limited_body(response.content, response.status)
                 return {
                     "status": response.status,

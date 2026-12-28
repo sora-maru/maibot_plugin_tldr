@@ -9,9 +9,19 @@ from .errors import RateLimited, UnsupportedSource
 from .extractors import (
     BilibiliExtractor, ChatExtractor, ExtractionRequest, GitHubExtractor, WebExtractor,
 )
+from .http_safe import SafeHttpClient
 from .models import ExtractedContent, SourceType, SummaryResult
 from .router import Route, route_target
 from .summarizer import Summarizer
+
+
+def _network_options(settings: Any) -> dict[str, Any]:
+    network = getattr(settings, "network", None)
+    return {
+        "proxy_url": getattr(network, "proxy_url", ""),
+        "timeout_seconds": getattr(network, "timeout_seconds", 10.0),
+        "retry_count": getattr(network, "retry_count", 2),
+    }
 
 
 class TldrPipeline:
@@ -39,18 +49,21 @@ class TldrPipeline:
         self.cooldowns: MemoryCache[bool] = MemoryCache()
         self.inflight: dict[tuple[str, int], asyncio.Task[SummaryResult]] = {}
         self._semaphore = asyncio.Semaphore(int(settings.trigger.max_concurrent))
-        self._bilibili = BilibiliExtractor(settings=settings.sources)
+        self._http = SafeHttpClient(**_network_options(settings))
+        self._bilibili = BilibiliExtractor(self._http, settings=settings.sources)
 
     def update_settings(self, settings: Any) -> None:
         old_limit = int(self.settings.trigger.max_concurrent)
         self.settings = settings
         self._bilibili.settings = settings.sources
+        self._http.update_network(**_network_options(settings))
         if old_limit != int(settings.trigger.max_concurrent):
             self._semaphore = asyncio.Semaphore(int(settings.trigger.max_concurrent))
 
     def clear(self) -> None:
         self.cache.clear()
         self.cooldowns.clear()
+        self._http.clear_proxy_cache()
 
     def cancel(self) -> None:
         for task in self.inflight.values():
@@ -66,11 +79,11 @@ class TldrPipeline:
         if route.source_type is SourceType.BILIBILI:
             return self._bilibili
         if route.source_type is SourceType.GITHUB:
-            return GitHubExtractor()
+            return GitHubExtractor(self._http)
         if route.source_type is SourceType.CHAT:
             return ChatExtractor(self.settings)
         if route.source_type is SourceType.WEB:
-            return WebExtractor()
+            return WebExtractor(self._http)
         raise UnsupportedSource(stage="route")
 
     def _cache_route_key(self, ctx: Any, route: Route) -> str:

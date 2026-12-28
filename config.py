@@ -1,4 +1,5 @@
 from typing import Literal
+from urllib.parse import urlsplit
 
 from maibot_sdk import Field, PluginConfigBase
 from pydantic import model_validator
@@ -103,11 +104,57 @@ class SourceSettings(PluginConfigBase):
     )
 
 
+class NetworkSettings(PluginConfigBase):
+    """设置公开来源请求的代理、超时和重试策略。"""
+
+    __ui_label__ = "网络与代理"
+    __ui_order__ = 3
+    model_config = {"hide_input_in_errors": True}
+
+    proxy_url: str = Field(
+        default="", max_length=512, repr=False,
+        description="可选的 HTTP/HTTPS 代理地址，留空不启用。仅在直连超时或连接失败时自动切换使用。",
+        json_schema_extra={
+            "label": "代理地址", "placeholder": "例如：http://127.0.0.1:7890",
+            "hint": "支持 http:// 或 https:// 代理，如 Clash 或 v2rayN 的 HTTP 代理端口。",
+            "x-widget": "password",
+        },
+    )
+    timeout_seconds: int = Field(
+        default=10, ge=2, le=120,
+        description="单次网络请求的超时上限。直连超时且已配置代理时，自动改用代理重试。",
+        json_schema_extra={"label": "请求超时（秒）", "placeholder": "默认 10 秒", "hint": "可设置为 2 至 120 秒。"},
+    )
+    retry_count: int = Field(
+        default=2, ge=0, le=5,
+        description="超时或临时网络异常后的最大重试次数，不含首次请求，默认 2 次。",
+        json_schema_extra={"label": "失败重试次数", "placeholder": "默认 2 次", "hint": "可设置为 0 至 5 次，0 表示不重试。"},
+    )
+
+    @model_validator(mode="after")
+    def validate_proxy(self) -> "NetworkSettings":
+        proxy = self.proxy_url.strip()
+        if proxy:
+            try:
+                parsed = urlsplit(proxy)
+                port = parsed.port
+            except ValueError:
+                raise ValueError("代理地址的主机名或端口无效") from None
+            if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname or any(
+                char.isspace() for char in parsed.hostname
+            ):
+                raise ValueError("代理地址必须使用 http:// 或 https:// 并包含有效主机名")
+            if port == 0 or parsed.netloc.endswith(":"):
+                raise ValueError("代理地址的端口必须在 1 至 65535 之间")
+        object.__setattr__(self, "proxy_url", proxy)
+        return self
+
+
 class SummarySettings(PluginConfigBase):
     """配置宿主模型路由、摘要提示和内容预算。"""
 
     __ui_label__ = "摘要模型与提示词"
-    __ui_order__ = 3
+    __ui_order__ = 4
 
     task_name: str = Field(
         default="utils", max_length=128, description="复用宿主配置中的模型任务，留空使用宿主默认路由。",
@@ -150,7 +197,7 @@ class CardSettings(PluginConfigBase):
     """设置摘要图片的外观，渲染不可用时由调用方回退到文字。"""
 
     __ui_label__ = "卡片输出样式"
-    __ui_order__ = 4
+    __ui_order__ = 5
 
     enabled: bool = Field(
         default=True, description="在支持图片的命令会话中优先考虑发送图片卡片。",
@@ -177,6 +224,8 @@ class CardSettings(PluginConfigBase):
 class TldrConfig(PluginConfigBase):
     """省流助手的完整配置。"""
 
+    model_config = {"hide_input_in_errors": True}
+
     plugin: PluginSettings = Field(
         default_factory=PluginSettings, description="插件开关和配置版本。", json_schema_extra={"label": "基础设置"}
     )
@@ -185,6 +234,10 @@ class TldrConfig(PluginConfigBase):
     )
     sources: SourceSettings = Field(
         default_factory=SourceSettings, description="来源开关和群聊访问范围。", json_schema_extra={"label": "数据源开关"}
+    )
+    network: NetworkSettings = Field(
+        default_factory=NetworkSettings, description="公开来源的代理、请求超时与失败重试。",
+        json_schema_extra={"label": "网络与代理"},
     )
     summary: SummarySettings = Field(
         default_factory=SummarySettings, description="模型、提示和内容预算。",
