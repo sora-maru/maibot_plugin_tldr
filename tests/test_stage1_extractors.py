@@ -41,6 +41,19 @@ def response(body=b"", *, status=200, content_type="text/html", json=None, heade
     return result
 
 
+def test_chat_whitelist_requires_enabled_and_trusted_stream():
+    settings = SourceSettings(chat_enabled=True, chat_allowed_streams=[" 123456789 ", "  ", "legacy"])
+    route = route_target("群聊", settings, trusted_stream_id="host-stream", trusted_group_id="123456789")
+    assert route.source_type is SourceType.CHAT and route.stream_id == "host-stream"
+    assert route_target("chat", settings, trusted_stream_id="legacy").stream_id == "legacy"
+    for stream_id, group_id in [("", "123456789"), ("host-stream", "999"), ("private", "")]:
+        with pytest.raises(PermissionDenied):
+            route_target("群聊", settings, trusted_stream_id=stream_id, trusted_group_id=group_id)
+    settings.chat_enabled = False
+    with pytest.raises(PermissionDenied):
+        route_target("chat", settings, trusted_stream_id="host-stream", trusted_group_id="123456789")
+
+
 def test_router_priority_switches_and_targets():
     settings = SourceSettings(chat_enabled=True, chat_allowed_streams=["trusted"])
     assert route_target("chat", settings, trusted_stream_id="trusted").source_type is SourceType.CHAT

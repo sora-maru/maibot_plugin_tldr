@@ -43,7 +43,14 @@ def _valid_bare_host(value: str) -> bool:
     return bool(re.fullmatch(r"[A-Za-z]{2,}", tld) or re.fullmatch(r"xn--[A-Za-z0-9-]+", tld))
 
 
-def route_target(target: str, settings: Any, *, trusted_stream_id: str = "") -> Route:
+def chat_allowed(settings: Any, stream_id: str, group_id: str) -> bool:
+    if not getattr(settings, "chat_enabled", False) or not stream_id:
+        return False
+    allowed = {str(item).strip() for item in getattr(settings, "chat_allowed_streams", []) if str(item).strip()}
+    return stream_id in allowed or (bool(group_id) and group_id in allowed)
+
+
+def route_target(target: str, settings: Any, *, trusted_stream_id: str = "", trusted_group_id: str = "") -> Route:
     value = target.strip()
     if not value:
         raise UnsupportedSource(stage="route")
@@ -51,7 +58,7 @@ def route_target(target: str, settings: Any, *, trusted_stream_id: str = "") -> 
         raise UnsupportedSource(stage="route")
     chat_match = re.fullmatch(r"(?:chat|群聊)(?:\s+(?:window|窗口|limit|条数)=(?:\d+))?(?:\s+(?:window|窗口|limit|条数)=(?:\d+))?", value, re.I)
     if chat_match:
-        if not getattr(settings, "chat_enabled", False) or not trusted_stream_id or trusted_stream_id not in getattr(settings, "chat_allowed_streams", []):
+        if not chat_allowed(settings, trusted_stream_id, trusted_group_id):
             raise PermissionDenied(source_type="chat", stage="route")
         return Route(SourceType.CHAT, "chat", trusted_stream_id)
     has_protocol = "://" in value

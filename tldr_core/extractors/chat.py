@@ -7,6 +7,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from ..errors import InsufficientContent, PermissionDenied, SourceUnavailable
 from ..models import ExtractedContent, SourceType
+from ..router import chat_allowed
 from .base import BaseExtractor, ExtractionRequest
 
 if TYPE_CHECKING:
@@ -47,7 +48,7 @@ class ChatExtractor(BaseExtractor):
         settings = self.settings or getattr(ctx, "config", None)
         sources = getattr(settings, "sources", settings)
         trusted = request.stream_id or getattr(ctx, "stream_id", "") or getattr(ctx, "current_stream_id", "")
-        if not getattr(sources, "chat_enabled", False) or not trusted or trusted not in getattr(sources, "chat_allowed_streams", []):
+        if not chat_allowed(sources, trusted, request.group_id):
             raise PermissionDenied(source_type="chat", stage="permission")
         message_api = getattr(ctx, "message", None)
         if message_api is None:

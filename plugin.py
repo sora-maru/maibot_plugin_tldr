@@ -118,8 +118,8 @@ class TldrPlugin(MaiBotPlugin):
             self.cache.clear()
             self.ctx.logger.info("省流助手配置已更新：版本 %s", version)
 
-    async def _run(self, target: str, stream_id: str) -> SummaryResult:
-        return await self._get_pipeline().process(self.ctx, target, stream_id)
+    async def _run(self, target: str, stream_id: str, *, group_id: str = "") -> SummaryResult:
+        return await self._get_pipeline().process(self.ctx, target, stream_id, group_id=group_id)
 
     def _clear_login_cache(self) -> None:
         self.cache.clear()
@@ -228,11 +228,20 @@ class TldrPlugin(MaiBotPlugin):
         settings = cast(TldrConfig, self.config)
         if not settings.plugin.enabled or not settings.trigger.command_enabled or not stream_id:
             return False, "", 0
-        group_id = str(kwargs.get("group_id") or "")
         raw_text = str(kwargs.get("text") or "")
         message = kwargs.get("message")
         if not isinstance(message, dict):
             message = {}
+        message_info = message.get("message_info")
+        if not isinstance(message_info, dict):
+            message_info = {}
+        group_info = message.get("group_info")
+        nested_group_info = message_info.get("group_info")
+        group_id = str(
+            kwargs.get("group_id") or message.get("group_id")
+            or (group_info.get("group_id") if isinstance(group_info, dict) else "")
+            or (nested_group_info.get("group_id") if isinstance(nested_group_info, dict) else "") or ""
+        )
         if group_id and not raw_text.lstrip().startswith("/"):
             raw_message = message.get("raw_message", kwargs.get("raw_message", ""))
             mentioned = bool(message.get("is_at") or message.get("is_mentioned") or kwargs.get("is_at") or kwargs.get("is_mentioned") or raw_text.lstrip().startswith("@"))
@@ -286,11 +295,10 @@ class TldrPlugin(MaiBotPlugin):
             sent = await self.ctx.send.text(HELP_TEXT, stream_id)
             return bool(sent), HELP_TEXT if sent else "", 2 if sent else 0
         try:
-            summary = await self._run(target, stream_id)
-            message_info = message.get("message_info")
+            summary = await self._run(target, stream_id, group_id=group_id)
             account_id = str(
                 kwargs.get("account_id") or message.get("account_id")
-                or (message_info.get("account_id") if isinstance(message_info, dict) else "") or ""
+                or message_info.get("account_id") or ""
             )
             sent, reply = await self._send_summary(summary, stream_id, account_id=account_id)
             return (True, reply, 2) if sent else (False, "", 0)
@@ -365,8 +373,9 @@ class TldrPlugin(MaiBotPlugin):
         if not settings.plugin.enabled or not settings.trigger.tool_enabled:
             return {"success": False, "code": "PERMISSION_DENIED", "message": "省流模型工具未启用。"}
         stream_id = str(kwargs.get("stream_id") or kwargs.get("chat_id") or "")
+        group_id = str(kwargs.get("group_id") or "")
         try:
-            summary = await self._run(target, stream_id)
+            summary = await self._run(target, stream_id, group_id=group_id)
             return {"success": True, "message": format_summary(summary), "summary": summary.model_dump(mode="json")}
         except RateLimited:
             return {"success": False, "status": "cooldown", "message": "相同目标请求过于频繁，请稍后再试。"}

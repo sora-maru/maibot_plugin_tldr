@@ -60,6 +60,10 @@ def test_default_config_and_chinese_schema():
     network = sections["network"]["fields"]
     assert [field["label"] for field in network.values()] == ["代理地址", "请求超时（秒）", "失败重试次数"]
     assert network["proxy_url"]["placeholder"] == "例如：http://127.0.0.1:7890"
+    whitelist = sections["sources"]["fields"]["chat_allowed_streams"]
+    assert whitelist["label"] == "群聊白名单（QQ 群号）"
+    assert "留空则禁止所有群聊" in whitelist["description"]
+    assert "123456789" in whitelist["hint"]
     for section in sections.values():
         assert HAN.search(section["description"])
         for field in section["fields"].values():

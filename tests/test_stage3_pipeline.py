@@ -226,7 +226,37 @@ def test_old_generation_does_not_refill_cache_and_chat_isolated():
     run(exercise())
 
 
-def test_real_plugin_context_chat_rpc_end_to_end():
+def test_chat_tool_and_denied_commands_only_read_authorized_stream():
+    async def exercise():
+        plugin, ctx, *_ = setup_plugin(card=False)
+        plugin.config.sources.chat_enabled = True
+        plugin.config.sources.chat_allowed_streams = ["123456789"]
+        ctx.message = SimpleNamespace(
+            get_recent=AsyncMock(return_value=[{"processed_plain_text": "讨论内容"}]),
+            build_readable=AsyncMock(return_value="讨论内容"),
+        )
+        for metadata in ({}, {"group_id": "999", "message": {"group_info": {"group_id": "123456789"}}}):
+            result = await plugin.handle_tldr(stream_id="host", matched_groups={"target": "群聊"}, text="/省流 群聊", **metadata)
+            assert "没有权限" in result[1]
+        denied = await plugin.summarize_content("chat", stream_id="host")
+        assert denied["code"] == "PERMISSION_DENIED"
+        ctx.message.get_recent.assert_not_awaited()
+        with patch("tldr_core.pipeline.Summarizer.summarize", AsyncMock(return_value=summary())):
+            result = await plugin.summarize_content("chat", stream_id="host", group_id=123456789)
+        assert result["success"]
+        ctx.message.get_recent.assert_awaited_once_with("host", plugin.config.sources.chat_message_limit)
+
+    run(exercise())
+
+
+@pytest.mark.parametrize("allowed, metadata", [
+    ("trusted", {}),
+    ("123456789", {"group_id": 123456789}),
+    ("123456789", {"message": {"group_id": "123456789"}}),
+    ("123456789", {"message": {"group_info": {"group_id": 123456789}}}),
+    ("123456789", {"message": {"group_info": None, "message_info": {"group_info": {"group_id": "123456789"}}}}),
+])
+def test_real_plugin_context_chat_rpc_end_to_end(allowed, metadata):
     async def exercise():
         calls = []
 
@@ -234,6 +264,7 @@ def test_real_plugin_context_chat_rpc_end_to_end():
             calls.append((method, payload))
             capability = payload["capability"]
             if capability == "message.get_recent":
+                assert payload["args"]["chat_id"] == "trusted"
                 return {"success": True, "messages": [{"message_id": "m1", "timestamp": "9999999999", "platform": "mock", "message_info": {}, "processed_plain_text": "讨论内容"}]}
             if capability == "message.build_readable":
                 return {"success": True, "text": "讨论内容"}
@@ -249,10 +280,10 @@ def test_real_plugin_context_chat_rpc_end_to_end():
         plugin = create_plugin()
         plugin._set_context(ctx)
         config = plugin.get_default_config()
-        config["sources"].update(chat_enabled=True, chat_allowed_streams=["trusted"])
+        config["sources"].update(chat_enabled=True, chat_allowed_streams=[allowed])
         config["trigger"].update(cooldown_seconds=0)
         plugin.set_plugin_config(config)
-        result = await plugin.handle_tldr(stream_id="trusted", matched_groups={"target": "chat"})
+        result = await plugin.handle_tldr(stream_id="trusted", matched_groups={"target": "群聊"}, text="/省流 群聊", **metadata)
         assert result[0] and result[2] == 2
         capabilities = [payload["capability"] for _, payload in calls]
         assert {"message.get_recent", "message.build_readable", "llm.generate", "render.html2png", "send.hybrid"} <= set(capabilities)

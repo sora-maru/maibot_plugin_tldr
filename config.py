@@ -112,8 +112,8 @@ class SourceSettings(PluginConfigBase):
         json_schema_extra={"label": "启用群聊爬楼"},
     )
     chat_allowed_streams: list[str] = Field(
-        default_factory=list, description="允许归纳的群聊流标识，留空则禁止所有群聊。",
-        json_schema_extra={"label": "群聊流白名单", "hint": "请填写宿主的聊天流标识，不要填写群号。"},
+        default_factory=list, description="允许执行 /省流 群聊 的 QQ 群号白名单（也兼容宿主聊天流标识），留空则禁止所有群聊。",
+        json_schema_extra={"label": "群聊白名单（QQ 群号）", "hint": "直接填写 QQ 群号即可（例如 123456789），兼容原有聊天流标识。"},
     )
     chat_message_limit: int = Field(
         default=80, ge=1, le=300, description="一次群聊归纳最多读取的消息数。",

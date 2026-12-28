@@ -83,8 +83,8 @@ class TldrPipeline:
         self.inflight.clear()
         self.clear()
 
-    def _route(self, target: str, stream_id: str) -> Route:
-        return route_target(target, self.settings.sources, trusted_stream_id=stream_id)
+    def _route(self, target: str, stream_id: str, *, group_id: str = "") -> Route:
+        return route_target(target, self.settings.sources, trusted_stream_id=stream_id, trusted_group_id=group_id)
 
     def _extractor(self, route: Route) -> Any:
         if route.source_type is SourceType.BILIBILI:
@@ -122,11 +122,12 @@ class TldrPipeline:
             route_key = f"{route_key}:{credential_fingerprint(credential, source)}"
         return route_key
 
-    async def _compute(self, ctx: Any, route: Route, generation: int) -> SummaryResult:
+    async def _compute(self, ctx: Any, route: Route, generation: int, group_id: str = "") -> SummaryResult:
         async with self._semaphore:
             request = ExtractionRequest(
                 target=route.target,
                 stream_id=route.stream_id,
+                group_id=group_id,
                 message_limit=self.settings.sources.chat_message_limit,
                 window_minutes=self.settings.sources.chat_window_minutes,
             )
@@ -141,8 +142,8 @@ class TldrPipeline:
             )
         return summary
 
-    async def process(self, ctx: Any, target: str, stream_id: str) -> SummaryResult:
-        route = self._route(target, stream_id)
+    async def process(self, ctx: Any, target: str, stream_id: str, *, group_id: str = "") -> SummaryResult:
+        route = self._route(target, stream_id, group_id=group_id)
         route_key = self._cache_route_key(ctx, route)
         cooldown_key = (stream_id, route_key)
         cooldown_seconds = self.settings.trigger.cooldown_seconds
@@ -158,7 +159,7 @@ class TldrPipeline:
         key = (route_key, generation)
         task = self.inflight.get(key)
         if task is None:
-            task = asyncio.create_task(self._compute(ctx, route, generation))
+            task = asyncio.create_task(self._compute(ctx, route, generation, group_id))
             self.inflight[key] = task
 
             def cleanup(done: asyncio.Task[SummaryResult]) -> None:

@@ -16,6 +16,7 @@ class ExtractionRequest:
     stream_id: str = ""
     message_limit: int = 80
     window_minutes: int = 60
+    group_id: str = ""
 
 
 class ExtractorNotReady(NotImplementedError):
