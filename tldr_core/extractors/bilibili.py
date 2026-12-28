@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -16,6 +17,9 @@ from .base import BaseExtractor, ExtractionRequest
 
 if TYPE_CHECKING:
     from maibot_sdk import PluginContext
+
+
+_OPTIONAL_ERRORS = (SourceUnavailable, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError)
 
 
 def _paragraph(value: Any, depth: int = 0) -> str:
@@ -89,7 +93,7 @@ class BilibiliExtractor(BaseExtractor):
         self._wbi_key = ""
         self._wbi_expires = 0.0
         self._buvid = ("", "")
-        self._buvid_attempted = False
+        self._buvid_lock = asyncio.Lock()
 
     @classmethod
     def normalize(cls, target: str) -> tuple[str, str, str]:
@@ -127,14 +131,31 @@ class BilibiliExtractor(BaseExtractor):
         return video_id, page, f"https://www.bilibili.com/video/{video_id}?p={page}"
 
     @staticmethod
-    def _json(response: dict[str, Any]) -> dict[str, Any]:
+    def _checked_json(response: dict[str, Any], stage: str) -> dict[str, Any]:
+        status = int(response.get("status", 200))
+        if status in (403, 412, 429):
+            raise RateLimited(source_type="bilibili", stage=stage, status_code=status)
+        if status == 401:
+            raise PermissionDenied(source_type="bilibili", stage=stage, status_code=status)
         data = response.get("json")
-        if isinstance(data, dict):
-            return data
+        if not isinstance(data, dict):
+            try:
+                data = json.loads(response.get("body", b"{}"))
+            except (TypeError, ValueError, RecursionError):
+                data = {}
+        if not isinstance(data, dict):
+            raise SourceUnavailable(source_type="bilibili", stage=stage)
         try:
-            return json.loads(response.get("body", b"{}"))
-        except Exception:
-            return {}
+            code = int(data.get("code", 0))
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise SourceUnavailable(source_type="bilibili", stage=stage) from exc
+        if code in {-352, -412, -509}:
+            raise RateLimited(source_type="bilibili", stage=stage, status_code=code)
+        if code == -101:
+            raise PermissionDenied(source_type="bilibili", stage=stage, status_code=code)
+        if status >= 400 or code != 0:
+            raise SourceUnavailable(source_type="bilibili", stage=stage, status_code=code or status)
+        return data
 
     async def _api(self, url: str, cred=None, *, cookie=True) -> dict[str, Any]:
         headers = {**self._headers, "Accept": "application/json"}
@@ -143,40 +164,26 @@ class BilibiliExtractor(BaseExtractor):
             if value:
                 headers["Cookie"] = value
         response = await self.http.fetch(url, headers=headers)
-        status = int(response.get("status", 200))
-        if status in (403, 412, 429):
-            raise RateLimited(source_type="bilibili", stage="api", status_code=status)
-        if status >= 400:
-            raise SourceUnavailable(source_type="bilibili", stage="api", status_code=status)
-        data = self._json(response)
-        if not isinstance(data, dict):
-            raise SourceUnavailable(source_type="bilibili", stage="api")
-        try:
-            code = int(data.get("code", 0))
-        except (ValueError, TypeError) as exc:
-            raise SourceUnavailable(source_type="bilibili", stage="api") from exc
-        if code in {-412, -509}:
-            raise RateLimited(source_type="bilibili", stage="api", status_code=code)
-        if code == -101:
-            raise PermissionDenied(source_type="bilibili", stage="api", status_code=code)
-        if code in {-404, 62002}:
-            raise SourceUnavailable(source_type="bilibili", stage="api", status_code=code)
-        if code != 0:
-            raise SourceUnavailable(source_type="bilibili", stage="api", status_code=code)
+        data = self._checked_json(response, "api")
         payload = data.get("data") or {}
         if not isinstance(payload, dict):
             raise SourceUnavailable(source_type="bilibili", stage="api")
         return payload
 
-    async def _get_buvid(self):
-        if not self._buvid_attempted:
+    async def _get_buvid(self) -> tuple[str, str]:
+        if all(self._buvid):
+            return self._buvid
+        async with self._buvid_lock:
+            if all(self._buvid):
+                return self._buvid
             try:
                 data = await self._api("https://api.bilibili.com/x/frontend/finger/spi", cookie=False)
-                self._buvid = (str(data.get("b_3") or ""), str(data.get("b_4") or ""))
-                self._buvid_attempted = any(self._buvid)
-            except (SourceUnavailable, RateLimited):
-                self._buvid = ("", "")
-        return self._buvid
+            except SourceUnavailable:
+                return self._buvid
+            pair = (str(data.get("b_3") or "").strip(), str(data.get("b_4") or "").strip())
+            if all(pair) or not any(self._buvid):
+                self._buvid = pair
+            return self._buvid
 
     async def _get_wbi_key(self, cred):
         if not cred or time.monotonic() < self._wbi_expires and self._wbi_key:
@@ -215,7 +222,7 @@ class BilibiliExtractor(BaseExtractor):
         if subtitle_url.startswith("//"):
             subtitle_url = "https:" + subtitle_url
         response = await self.http.fetch(subtitle_url, headers={key: val for key, val in headers.items() if key.lower() != "cookie"})
-        return self._subtitle_text(self._json(response))
+        return self._subtitle_text(self._checked_json(response, "subtitle"))
 
     @staticmethod
     def _conclusion_text(data):
@@ -237,7 +244,11 @@ class BilibiliExtractor(BaseExtractor):
         return "\n".join(item for item in parts if item)
 
     async def _article(self, key: str, url: str, cred) -> ExtractedContent:
-        headers = dict(self._headers)
+        headers = {
+            **self._headers,
+            "Accept-Encoding": "identity",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        }
         cookie = build_cookie_header(cred, fallback_buvid3=self._buvid[0], fallback_buvid4=self._buvid[1])
         if cookie:
             headers["Cookie"] = cookie
@@ -311,8 +322,10 @@ class BilibiliExtractor(BaseExtractor):
                 notes.append("专栏仅读取动态摘要")
             if archive:
                 notes.append("视频仅读取配文、标题与简介")
-            body = "\n".join(dict.fromkeys(str(part).strip() for part in parts if part))
-            if not body.strip():
+            body = clean("\n".join(dict.fromkeys(str(part).strip() for part in parts if part)))
+            if not body.replace("[图片]", "").strip():
+                if index and item.get("type") == "DYNAMIC_TYPE_FORWARD":
+                    notes.append("原动态不可用")
                 continue
             lines.append(f"{'原动态' if index else '作者'}：{name}")
             if stamp := display_time(author.get("pub_ts") or author.get("pub_time")):
@@ -326,6 +339,7 @@ class BilibiliExtractor(BaseExtractor):
     async def _resolve_short(self, url: str) -> tuple[str, str, str]:
         for _ in range(self.http.max_redirects):
             response = await self.http.fetch(url, headers=self._headers, follow_redirects=False)
+            self._checked_json(response, "redirect")
             location = response.get("redirect_url") or response["headers"].get("location")
             if not location or int(response.get("status", 200)) not in {301, 302, 303, 307, 308}:
                 raise SourceUnavailable(source_type="bilibili", stage="redirect")
@@ -380,21 +394,23 @@ class BilibiliExtractor(BaseExtractor):
         if cred:
             try:
                 wbi = await self._get_wbi_key(cred)
-            except Exception:
+            except _OPTIONAL_ERRORS:
                 wbi = ""
         player = {}
-        if cid:
+        if cid and cred and wbi:
             try:
                 params = {"bvid": video_id, "cid": cid} if video_id.startswith("BV") else {"aid": video_id[2:], "cid": cid}
-                player = await self._api(f"https://api.bilibili.com/x/player/wbi/v2?{self._sign(params, wbi)}", cred) if cred and wbi else await self._api(f"https://api.bilibili.com/x/player/v2?{query}&cid={quote(cid)}", cred)
-            except Exception:
-                try:
-                    player = await self._api(f"https://api.bilibili.com/x/player/v2?{query}&cid={quote(cid)}", cred)
-                except Exception:
-                    player = {}
+                player = await self._api(f"https://api.bilibili.com/x/player/wbi/v2?{self._sign(params, wbi)}", cred)
+            except _OPTIONAL_ERRORS:
+                pass
+        if cid and not player:
+            try:
+                player = await self._api(f"https://api.bilibili.com/x/player/v2?{query}&cid={quote(cid)}", cred)
+            except _OPTIONAL_ERRORS:
+                pass
         try:
             text = await self._subtitle(player, self._headers) if player else ""
-        except Exception:
+        except _OPTIONAL_ERRORS:
             text = ""
         partial = False
         note = ""
@@ -409,7 +425,7 @@ class BilibiliExtractor(BaseExtractor):
                 if len(candidate.strip()) >= 10:
                     text = candidate
                     note = "依据 B 站官方 AI 视频总结与章节大纲"
-            except Exception:
+            except _OPTIONAL_ERRORS:
                 pass
         if not text.strip():
             desc = str(detail.get("desc") or "").strip()
@@ -417,13 +433,13 @@ class BilibiliExtractor(BaseExtractor):
             try:
                 reply = await self._api(f"https://api.bilibili.com/x/v2/reply/main?type=1&oid={detail.get('aid', '')}&mode=3&ps=5", cred)
                 comments = "\n".join(str(item.get("content", {}).get("message", "")) for item in (reply.get("replies") or [])[:5])
-            except Exception:
+            except _OPTIONAL_ERRORS:
                 pass
             text = desc
             if comments:
                 text += "\n以下热门评论仅代表观众观点，非视频实录证据：\n" + comments
             partial = True
-            need_login = bool((player.get("need_login_subtitle") or (player.get("subtitle") or {}).get("need_login_subtitle")) and not cred)
+            need_login = bool((player.get("need_login_subtitle") or mapping(player.get("subtitle")).get("need_login_subtitle")) and not cred)
             note = "未读取视频内容，仅依据简介／评论（未登录 B 站，可共用 Bilibili 插件或私聊 /省流 登录 读字幕）" if need_login else "未读取视频内容，仅依据简介／评论"
         if len(text.strip()) < 10:
             raise InsufficientContent(source_type="bilibili", stage="extract")

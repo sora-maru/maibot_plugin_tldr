@@ -72,6 +72,8 @@ class WeiboExtractor(BaseExtractor):
 
     async def _resolve(self, target: WeiboTarget) -> WeiboTarget:
         response = await self.http.fetch(target.url, headers={"User-Agent": MOBILE_UA}, follow_redirects=False)
+        if int(response.get("status", 200)) == 429:
+            raise RateLimited(source_type="weibo", stage="redirect", status_code=429)
         location = response.get("redirect_url") or response["headers"].get("location")
         if not location or not 300 <= int(response.get("status", 200)) < 400:
             raise SourceUnavailable(source_type="weibo", stage="redirect")

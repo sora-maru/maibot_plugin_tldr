@@ -24,6 +24,7 @@ from tldr_core.bili_auth import (
     QrCodeInfo, build_cookie_header, credential_fingerprint, resolve_bilibili_credential,
 )
 from tldr_core.extractors import BilibiliExtractor, ExtractionRequest
+from tldr_core.errors import PermissionDenied, RateLimited, SourceUnavailable
 from tldr_core.http_safe import SafeHttpClient
 from tldr_core.models import ExtractedContent, SourceType
 from tldr_core.pipeline import TldrPipeline
@@ -444,6 +445,39 @@ def test_unsigned_fallback_and_need_login_hint():
     anonymous = BilibiliExtractor(SafeHttpClient(bili_fetcher([], subtitle=False, need_login=True)))
     result = asyncio.run(anonymous.extract(None, ExtractionRequest("av9")))
     assert result.coverage_note == "未读取视频内容，仅依据简介／评论（未登录 B 站，可共用 Bilibili 插件或私聊 /省流 登录 读字幕）"
+
+
+@pytest.mark.parametrize("endpoint", ["/spi", "/nav", "/player/wbi/", "/player/v2", "hdslb.com", "conclusion/get", "reply/main"])
+@pytest.mark.parametrize("error_type", [PermissionDenied, RateLimited, asyncio.CancelledError])
+def test_video_supplements_propagate_original_error(endpoint, error_type):
+    error = error_type()
+    original = bili_fetcher([], subtitle=endpoint == "hdslb.com", ai_summary=False, fail_wbi=endpoint == "/player/v2")
+
+    async def fetch(url, **kwargs):
+        if endpoint in url:
+            raise error
+        return await original(url, **kwargs)
+
+    extractor = BilibiliExtractor(SafeHttpClient(fetch), settings=SourceSettings(bilibili_sessdata="manual"))
+    with pytest.raises(error_type) as caught:
+        asyncio.run(extractor.extract(None, ExtractionRequest("av9")))
+    assert caught.value is error
+
+
+@pytest.mark.parametrize("failure", [SourceUnavailable(), {"json": {"body": [{"from": "bad", "content": "坏时间"}]}}])
+def test_unavailable_or_malformed_subtitle_uses_summary(failure):
+    original = bili_fetcher([])
+
+    async def fetch(url, **kwargs):
+        if "hdslb.com" in url:
+            if isinstance(failure, Exception):
+                raise failure
+            return failure
+        return await original(url, **kwargs)
+
+    extractor = BilibiliExtractor(SafeHttpClient(fetch), settings=SourceSettings(bilibili_sessdata="manual"))
+    result = asyncio.run(extractor.extract(None, ExtractionRequest("av9")))
+    assert "官方 AI" in result.coverage_note
 
 
 def test_optional_network_failures_do_not_abort_fallback():

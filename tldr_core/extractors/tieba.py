@@ -102,18 +102,22 @@ class TiebaExtractor(BaseExtractor):
             if floor == 1:
                 main = f"主楼正文（{meta}）：\n{body}"
             else:
-                excerpt = body if len(body) <= 400 else body[:400] + "…"
-                replies.append((likes, floor, f"精选回复（{meta}）：{excerpt}"))
+                truncated = len(body) > 400
+                excerpt = body[:400] + "…" if truncated else body
+                replies.append((likes, floor, f"精选回复（{meta}）：{excerpt}", truncated))
         if not main and not replies:
             raise InsufficientContent(source_type="tieba", stage="extract")
         ranked = sorted(replies, key=lambda row: (-row[0], row[1]))
         selected = ranked[:4] + sorted(ranked[4:], key=lambda row: row[1])[:4]
         lines = [f"贴吧：{forum}" if forum else "", f"回复总数：{total}", main]
         lines.extend(row[2] for row in selected)
-        partial = not main or target.page > 1 or target.see_lz or max(total, len(replies)) > len(selected)
+        truncated = any(row[3] for row in selected)
+        partial = truncated or not main or target.page > 1 or target.see_lz or max(total, len(replies)) > len(selected)
         note = f"仅依据第 {target.page} 页的" + ("主楼与" if main else "") + f"{len(selected)} 条精选回复"
         if target.see_lz:
             note += "（只看楼主）"
+        if truncated:
+            note += "，长回复已截断"
         return ExtractedContent(
             source_type=self.source_type, source_key=target.key, source_url=target.url, title=str(title),
             text="\n".join(filter(None, lines)), partial=partial, coverage_note=note if partial else "",

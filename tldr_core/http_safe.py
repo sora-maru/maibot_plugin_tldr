@@ -105,6 +105,8 @@ async def resolve_public(host: str, port: int, *, allow_proxy_fallback: bool = F
 def _decompress_limited(raw: bytes, encoding: str, maximum: int) -> bytes:
     encoding = encoding.strip().lower().split(";", 1)[0]
     if not encoding or encoding == "identity":
+        if len(raw) > maximum:
+            raise SourceUnavailable(source_type="web", stage="body")
         return raw
     if encoding == "gzip":
         decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
@@ -293,7 +295,12 @@ class SafeHttpClient:
             async def resolve(self, host: str, port: int = 0, family: int = socket.AF_UNSPEC) -> list[dict[str, Any]]:
                 values = await self_outer._resolve_direct(host, port)
                 addresses[host] = values
-                return [{"hostname": host, "host": value, "port": port, "family": family, "proto": 0, "flags": 0} for value in values]
+                return [
+                    {"hostname": host, "host": value, "port": port,
+                     "family": socket.AF_INET6 if ":" in value else socket.AF_INET,
+                     "proto": socket.IPPROTO_TCP, "flags": socket.AI_NUMERICHOST}
+                    for value in values
+                ]
 
             async def close(self) -> None:
                 return None
@@ -304,7 +311,10 @@ class SafeHttpClient:
         if proxy:
             connector = aiohttp.TCPConnector(use_dns_cache=False)
         else:
-            connector = aiohttp.TCPConnector(resolver=Resolver(), use_dns_cache=False)
+            options = {}
+            if tuple(map(int, aiohttp.__version__.split(".")[:2])) >= (3, 10):
+                options["happy_eyeballs_delay"] = 0.25
+            connector = aiohttp.TCPConnector(resolver=Resolver(), use_dns_cache=False, **options)
         request_headers = dict(headers or {})
         if not any(key.lower() == "accept-encoding" for key in request_headers):
             request_headers["Accept-Encoding"] = "gzip, deflate"

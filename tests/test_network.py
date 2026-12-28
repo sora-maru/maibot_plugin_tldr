@@ -1,4 +1,5 @@
 import asyncio
+import socket
 import traceback
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
@@ -186,9 +187,20 @@ def test_unsafe_dns_denied_without_retry_or_proxy(addresses, proxy_url):
     fetcher.assert_not_awaited()
 
 
+@pytest.mark.parametrize("encoding", ["", "identity"])
+def test_uncompressed_body_limit(encoding):
+    client = SafeHttpClient(lambda url: {"body": b"1234", "content_encoding": encoding})
+    assert asyncio.run(client.fetch(URL, max_decompressed_bytes=4))["body"] == b"1234"
+    with pytest.raises(SourceUnavailable) as caught:
+        asyncio.run(client.fetch(URL, max_decompressed_bytes=3))
+    assert (caught.value.source_type, caught.value.stage) == ("web", "body")
+
+
 @pytest.mark.parametrize("builtin", [True, False])
-def test_aiohttp_connector_and_timeout(monkeypatch, builtin):
-    addresses = ["199.16.158.12", "2001::1"]
+@pytest.mark.parametrize("version", ["3.9.5", "3.10.0"])
+def test_aiohttp_connector_and_timeout(monkeypatch, builtin, version):
+    monkeypatch.setattr(aiohttp, "__version__", version)
+    addresses = ["199.16.158.12", "2001::1", "2606:4700:4700::1111"]
     if builtin:
         lookup = AsyncMock(return_value=[(0, 0, 0, "", (address, 443)) for address in addresses])
         monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", lookup)
@@ -206,7 +218,8 @@ def test_aiohttp_connector_and_timeout(monkeypatch, builtin):
 
     async def direct_connect():
         records = await connector.call_args.kwargs["resolver"].resolve("api.github.com", 443)
-        assert [record["host"] for record in records] == ["199.16.158.12"]
+        assert [record["host"] for record in records] == ["199.16.158.12", "2606:4700:4700::1111"]
+        assert [record["family"] for record in records] == [socket.AF_INET, socket.AF_INET6]
         raise TimeoutError()
 
     direct = MagicMock()
@@ -217,6 +230,7 @@ def test_aiohttp_connector_and_timeout(monkeypatch, builtin):
     client = SafeHttpClient(resolver=resolver, proxy_url=PROXY, timeout_seconds=7)
     assert asyncio.run(client.fetch(URL))["body"] == b"ok"
     assert "resolver" in connector.call_args_list[0].kwargs
+    assert connector.call_args_list[0].kwargs.get("happy_eyeballs_delay") == (0.25 if version == "3.10.0" else None)
     assert connector.call_args.kwargs == {"use_dns_cache": False}
     assert [call.kwargs["proxy"] for call in request.call_args_list] == [None, PROXY]
     timeout = session.call_args.kwargs["timeout"]

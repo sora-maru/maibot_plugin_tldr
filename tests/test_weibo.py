@@ -103,6 +103,12 @@ def test_no_arbitrary_share_destination(url, error):
         extract({"status": 302, "redirect_url": url}, target=SHARE, cookie="key=one")
 
 
+def test_rate_limited_share_is_not_followed():
+    with pytest.raises(RateLimited) as error:
+        extract({"status": 429, "headers": {"Location": STATUS}}, target=SHARE)
+    assert error.value.stage == "redirect" and error.value.status_code == 429
+
+
 def test_weibo_cookie_schema_and_cache():
     pipeline = TldrPipeline(TldrConfig())
     route = pipeline._route(STATUS, "")

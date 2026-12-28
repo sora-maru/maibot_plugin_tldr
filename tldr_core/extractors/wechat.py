@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import re
+from datetime import datetime, timedelta, timezone
 from typing import NamedTuple
 from urllib.parse import parse_qs, urlencode
 
@@ -10,7 +11,7 @@ from bs4 import BeautifulSoup
 from ..errors import InsufficientContent, RateLimited, SourceUnavailable, UnsupportedSource
 from ..http_safe import SafeHttpClient
 from ..models import ExtractedContent, SourceType
-from ._social import DESKTOP_UA, clean, display_time, parse_target, plain_text
+from ._social import DESKTOP_UA, clean, parse_target, plain_text
 from .base import BaseExtractor, ExtractionRequest
 
 
@@ -29,6 +30,38 @@ def _variable(page: str, name: str) -> str:
     value = next(part for part in match.groups() if part is not None)
     value = re.sub(r"\\(?:x([0-9a-f]{2})|u([0-9a-f]{4}))", lambda item: chr(int(item[1] or item[2], 16)), value, flags=re.I)
     return clean(html.unescape(value.replace(r"\'", "'").replace(r'\"', '"').replace(r"\n", "\n")))
+
+
+_PUBLISH_TIME = re.compile(
+    r"\b(?:ct|create_time|create_timestamp)\b['\"]?\s*[:=]\s*"
+    r"(?P<quote>['\"]?)(?P<value>[1-9][0-9]{8,10}|[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}(?::[0-9]{2})?)"
+    r"(?P=quote)(?![\w.])"
+)
+
+
+def _published(visible: str, page: str) -> str:
+    if visible and not visible.isdecimal():
+        return visible
+    if re.fullmatch(r"[1-9][0-9]{8,10}", visible):
+        return _format_timestamp(visible)
+    for match in _PUBLISH_TIME.finditer(page):
+        value = match["value"]
+        if value.isdecimal():
+            return _format_timestamp(value)
+        try:
+            datetime.fromisoformat(value)
+        except ValueError:
+            continue
+        return value
+    return ""
+
+
+def _format_timestamp(value: str) -> str:
+    return datetime.fromtimestamp(int(value), timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _usable(text: str) -> bool:
+    return re.search(r"\w(?:\W*\w){3}", text) is not None
 
 
 class WechatExtractor(BaseExtractor):
@@ -66,8 +99,8 @@ class WechatExtractor(BaseExtractor):
             raise SourceUnavailable(source_type="wechat", stage="fetch", status_code=status)
         soup = BeautifulSoup(page, "html.parser")
         root = soup.select_one("#js_content")
-        body = plain_text(root) if root else ""
-        partial = not re.search(r"\w", body)
+        body = clean(html.unescape(plain_text(root)).replace("\xa0", " ")) if root else ""
+        partial = not _usable(body)
         if partial:
             if any(marker in page for marker in ("环境异常", "wappoc_appmsgcaptcha", "访问过于频繁", "访问频繁")):
                 raise RateLimited(source_type="wechat", stage="fetch")
@@ -80,12 +113,14 @@ class WechatExtractor(BaseExtractor):
 
         title = field("#activity-name") or field('meta[property="og:title"]') or _variable(page, "msg_title")
         author = field("#js_name") or field("#profileBt") or _variable(page, "nickname")
-        published = field("#publish_time") or display_time(_variable(page, "ct") or _variable(page, "create_time"))
+        published = _published(field("#publish_time"), page)
         if partial:
-            body = field('meta[property="og:description"]') or _variable(page, "msg_desc")
-            if not body and root:
+            body = field('meta[property="og:description"]')
+            if not _usable(body):
+                body = _variable(page, "msg_desc")
+            if not _usable(body) and root:
                 body = "\n".join(clean(image.get("alt", "")) for image in root.find_all("img"))
-        if len(re.findall(r"\w", body)) < 4:
+        if not _usable(body):
             raise InsufficientContent(source_type="wechat", stage="extract")
         lines = [f"公众号：{author}" if author else "", f"发布时间：{published}" if published else "", body]
         return ExtractedContent(

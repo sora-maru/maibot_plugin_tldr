@@ -43,6 +43,39 @@ def test_wechat_description_and_js():
     assert result.partial and result.title == "题目" and "帐号" in result.text
 
 
+@pytest.mark.parametrize("script,expected", [
+    ('var ct = "1542814826"', "2018-11-21 23:40:26"),
+    ('create_time = "1542814826" * 1', "2018-11-21 23:40:26"),
+    ("create_time: '1542814826' * 1", "2018-11-21 23:40:26"),
+    ("create_time: '2018-11-21 23:40'", "2018-11-21 23:40"),
+    ('"create_timestamp": 154281482', "1974-11-21 23:58:02"),
+    ("ct = 10000000000", "2286-11-21 01:46:40"),
+    ("ct = 0; create_time: '2018-13-45 22:00'; create_timestamp: 123456789012", ""),
+])
+def test_publish_time_and_double_escaped_spaces(script, expected):
+    result, _ = extract(f'''<span id="publish_time">0</span><script>
+        create_time: allData.ori_create_time * 1 || 0; var ct = "0"; {script};
+        </script><div id="js_content"><p>第一段&amp;nbsp;内容&nbsp;正文</p></div>''')
+    prefix = f"发布时间：{expected}\n" if expected else ""
+    assert result.text == prefix + "第一段 内容 正文"
+
+
+def test_visible_time_and_four_character_body_take_priority():
+    result, _ = extract('''<span id="publish_time">昨天</span><script>var ct = "1542814826";</script>
+        <meta property="og:description" content="备选说明"><div id="js_content">一，二。三 四</div>''')
+    assert not result.partial and result.text == "发布时间：昨天\n一，二。三 四"
+
+
+@pytest.mark.parametrize("body,extra,expected", [
+    ("图", '<meta property="og:description" content="图片描述">', "图片描述"),
+    ("图文", '<meta property="og:description" content="短"><script>var msg_desc="描述文本";</script>', "描述文本"),
+    ('一二三<img alt="图片说明">', '<script>var msg_desc="太短";</script>', "图片说明"),
+])
+def test_short_body_tries_all_fallbacks(body, extra, expected):
+    result, _ = extract(f'{extra}<div id="js_content">{body}</div>')
+    assert result.partial and result.coverage_note and result.text == expected
+
+
 @pytest.mark.parametrize("page,error", [("环境异常", RateLimited), ("wappoc_appmsgcaptcha", RateLimited),
     ("访问过于频繁", RateLimited), ("该内容已被发布者删除", SourceUnavailable), ("此内容因违规无法查看", SourceUnavailable),
     ('<div id="js_content">&nbsp;\u200b</div>', InsufficientContent)])

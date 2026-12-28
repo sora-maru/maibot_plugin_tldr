@@ -43,6 +43,24 @@ def test_thread_and_top_replies():
     assert "坏" not in result.text and "字" * 401 not in result.text and result.text.count("精选回复") == 8
 
 
+@pytest.mark.parametrize("length", [400, 401])
+def test_selected_reply_truncation_marks_coverage(length):
+    posts = [{"floor": 1, "content": [{"text": "主楼正文"}]},
+             {"floor": 2, "content": [{"text": "字" * length}]}]
+    data = {"thread": {"reply_num": 1}, "post_list": posts}
+    result, _ = extract({"json": {"data": data}})
+    assert result.partial == (length > 400)
+    assert ("长回复已截断" in result.coverage_note) == (length > 400)
+    assert result.text.count("字") == 400
+
+
+def test_unselected_long_reply_does_not_mark_truncation():
+    posts = [{"floor": floor, "content": [{"text": "楼层内容"}]} for floor in range(1, 10)]
+    posts.append({"floor": 10, "content": [{"text": "字" * 401}]})
+    result, _ = extract({"json": {"data": {"post_list": posts}}})
+    assert result.partial and "截断" not in result.coverage_note
+
+
 def test_page_without_main_is_not_relabelled():
     data = {"thread": {"title": "帖子标题"}, "page": {"total_num": 32},
             "post_list": [{"floor": 11, "content": [{"type": 0, "text": "实际回复"}]}]}

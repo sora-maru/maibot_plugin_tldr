@@ -65,8 +65,12 @@ def test_module_article(url, logged_in):
         ("stat", {"like": {"count": 123}, "comment": {"count": 3}}))]
     result, calls = extract(url, SPI, state(detail={"modules": modules}), logged_in=logged_in)
     assert calls[0].args[0].endswith("/finger/spi") and "Cookie" not in calls[0].kwargs["headers"]
+    assert "Chrome/" in calls[0].kwargs["headers"]["User-Agent"]
     assert calls[1].args[0] == url
     headers = calls[1].kwargs["headers"]
+    assert "Chrome/" in headers["User-Agent"]
+    assert headers["Accept-Encoding"] == "identity"
+    assert headers["Accept"] == "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
     assert "buvid3=device3; buvid4=device4" in headers["Cookie"] and ("SESSDATA=manual" in headers["Cookie"]) == logged_in
     assert headers["Accept-Language"] == "zh-CN,zh;q=0.9"
     assert result.title == "图文标题" and "不要泄露" not in result.text
@@ -118,12 +122,64 @@ def test_draw_and_article_excerpt():
         assert result.title == "动态标题" and "图文摘要" in result.text and "动态配文" in result.text
         assert result.partial == (kind == "ARTICLE")
         assert calls[1].kwargs["headers"]["Cookie"] == "buvid3=device3; buvid4=device4"
+        headers = calls[1].kwargs["headers"]
+        assert "Chrome/" in headers["User-Agent"] and headers["Referer"] == "https://www.bilibili.com/"
+        assert headers["Accept-Language"] == "zh-CN,zh;q=0.9" and headers["Accept"] == "application/json"
+
+
+def test_concurrent_buvid_initialization_and_retry():
+    async def run():
+        started = asyncio.Event()
+        release = asyncio.Event()
+        attempts = []
+
+        async def fetch(url):
+            attempts.append(url)
+            if len(attempts) == 1:
+                raise SourceUnavailable()
+            if len(attempts) == 2:
+                started.set()
+                await release.wait()
+                return SPI
+            raise SourceUnavailable()
+
+        extractor = BilibiliExtractor(SafeHttpClient(fetch))
+        assert await extractor._get_buvid() == ("", "")
+        first = asyncio.create_task(extractor._get_buvid())
+        await asyncio.wait_for(started.wait(), timeout=2)
+        second = asyncio.create_task(extractor._get_buvid())
+        await asyncio.sleep(0)
+        release.set()
+        assert await asyncio.gather(first, second) == [("device3", "device4")] * 2
+        assert await extractor._get_buvid() == ("device3", "device4")
+        assert len(attempts) == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("original", [None, {}, {"type": "DYNAMIC_TYPE_NONE"}, item(text="\u200b "), item(text="[图片]")])
+def test_forward_without_usable_original(original):
+    entry = dict(item("FORWARD", "转发评语"), orig=original)
+    result, _ = extract(DYNAMIC, SPI, detail(entry))
+    assert "转发评语" in result.text and result.partial and "原动态不可用" in result.coverage_note
+
+
+@pytest.mark.parametrize("response,code", [
+    ({"status": 429, "headers": {"Location": COLUMN}}, 429), ({"status": 412}, 412),
+    ({"json": {"code": -412}}, -412), ({"body": '{"code": "-509"}'}, -509),
+    ({"status": 302, "redirect_url": OPUS, "json": {"code": -352}}, -352),
+])
+def test_short_link_rate_limits(response, code):
+    with pytest.raises(RateLimited) as caught:
+        extract("https://b23.tv/abc", response)
+    assert caught.value.stage == "redirect" and caught.value.status_code == code
 
 
 @pytest.mark.parametrize("url,response,error", [
     (COLUMN, {"status": 302, "redirect_url": "/read/error"}, SourceUnavailable),
     (COLUMN, state(readInfo={"title": "仅标题"}), InsufficientContent), (OPUS, {"status": 412}, RateLimited),
     (DYNAMIC, {"json": {"code": -412}}, RateLimited), (DYNAMIC, {"json": {"code": -101}}, PermissionDenied),
+    (DYNAMIC, {"json": {"code": -352}}, RateLimited),
     (DYNAMIC, {"json": {"code": -404}}, SourceUnavailable), (DYNAMIC, detail(item(text="")), InsufficientContent),
 ])
 def test_bilibili_errors(url, response, error):
