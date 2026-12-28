@@ -20,7 +20,7 @@ if __package__:
     from .tldr_core.extractors import ChatExtractor
     from .tldr_core.auto_link import extract_auto_link_target, ignored_domains, quoted_target, reply_id
     from .tldr_core.models import SourceType
-    from .tldr_core.router import route_target
+    from .tldr_core.router import Route, route_target
     from .tldr_core.bili_auth import BiliCredentialStore, BiliLoginError, BiliQrLoginClient, resolve_bilibili_credential
 else:
     from config import TldrConfig
@@ -31,14 +31,49 @@ else:
     from tldr_core.extractors import ChatExtractor
     from tldr_core.auto_link import extract_auto_link_target, ignored_domains, quoted_target, reply_id
     from tldr_core.models import SourceType
-    from tldr_core.router import route_target
+    from tldr_core.router import Route, route_target
     from tldr_core.bili_auth import BiliCredentialStore, BiliLoginError, BiliQrLoginClient, resolve_bilibili_credential
 
 
-COMMAND_PATTERN = r"^\s*/?省流(?:[^\S\r\n]+(?P<target>\S[^\r\n]*))?\s*$"
+_HOST_REPLY = (
+    r"(?>\[回复了(?:一条消息，但原消息已无法访问|(?>[^\r\n]{1,128}?的消息: )(?s:.*))\])\s++"
+)
+_MENTION = r"@\S++\s++"
+COMMAND_PATTERN = (
+    rf"\A\s*+(?:{_HOST_REPLY}(?:{_MENTION})?)?"
+    r"/?省流(?:[^\S\r\n]++(?P<target>\S[^\r\n]*+))?\s*+\Z"
+)
 HELP_TEXT = "用法：/省流 链接、BV/AV 视频编号、cv 专栏编号，或 /省流 群聊；也可回复包含链接或长文的消息并发送 /省流。管理员可私聊 /省流 登录 或 /省流 状态。"
 QUOTE_MISSING = "未在近期消息中找到被引用内容，或引用消息不包含可省流的链接或长文本。"
 HISTORY_UNAVAILABLE = "无法读取历史消息，请稍后再试或直接发送 /省流 链接。"
+
+
+def _command_body(text: str) -> tuple[str, bool]:
+    text, leading = re.subn(r"\A" + _MENTION, "", text.lstrip(), count=1)
+    text, quoted = re.subn(r"\A" + _HOST_REPLY, "", text, count=1)
+    if quoted:
+        text, trailing = re.subn(r"\A" + _MENTION, "", text, count=1)
+        return text, bool(leading or trailing)
+    return text, bool(leading)
+
+
+def _auto_allowed(settings: TldrConfig, route: Route, group_id: str, stream_id: str = "") -> bool:
+    trigger = settings.trigger
+    if not settings.plugin.enabled or not trigger.auto_link_enabled or route.source_type is SourceType.CHAT:
+        return False
+    source = route.source_type.value
+    if not getattr(settings.sources, f"{source}_enabled") or not getattr(trigger, f"auto_link_{source}"):
+        return False
+    if group_id:
+        allowed = trigger.auto_link_allowed_groups
+        if stream_id and allowed and not any(item.strip() in {group_id, stream_id} for item in allowed):
+            return False
+        if route.source_type is SourceType.WEB:
+            host = (urlsplit(route.target).hostname or "").lower().strip(".")
+            domains = ignored_domains(trigger.auto_link_web_blacklist)
+            if any(host == domain or host.endswith("." + domain) for domain in domains):
+                return False
+    return True
 
 
 def _version() -> str:
@@ -149,6 +184,8 @@ class TldrPlugin(MaiBotPlugin):
 
     async def on_config_update(self, scope: str, config_data: dict[str, object], version: str) -> None:
         if scope == CONFIG_RELOAD_SCOPE_SELF:
+            for task in tuple(self._auto_tasks):
+                task.cancel()
             self._auto_group_cooldown.clear()
             pipeline = self._get_pipeline()
             pipeline.config_generation += 1
@@ -313,7 +350,10 @@ class TldrPlugin(MaiBotPlugin):
         settings = cast(TldrConfig, self.config)
         text = format_summary(summary, show_source=settings.card.show_source_text)
         threshold = settings.card.min_card_chars
-        if not settings.card.enabled or (threshold > 0 and len(format_summary(summary, show_source=False)) < threshold):
+        if threshold > 0 and len(format_summary(summary, show_source=False)) < threshold:
+            sent = await self.ctx.send.text(text, stream_id)
+            return bool(sent), text if sent else ""
+        if not settings.card.enabled:
             return await self._send_text_or_forward(summary, text, stream_id, account_id=account_id)
         try:
             image = await self._renderer.render_png(
@@ -354,10 +394,10 @@ class TldrPlugin(MaiBotPlugin):
         settings = cast(TldrConfig, self.config)
         if not settings.plugin.enabled or not settings.trigger.command_enabled or not stream_id:
             return False, "", 0
-        raw_text = str(kwargs.get("text") or "")
         message = kwargs.get("message")
         if not isinstance(message, dict):
             message = {}
+        raw_text = str(kwargs.get("text") or message.get("processed_plain_text") or "")
         message_info = message.get("message_info")
         if not isinstance(message_info, dict):
             message_info = {}
@@ -368,9 +408,10 @@ class TldrPlugin(MaiBotPlugin):
             or (group_info.get("group_id") if isinstance(group_info, dict) else "")
             or (nested_group_info.get("group_id") if isinstance(nested_group_info, dict) else "") or ""
         )
-        if group_id and not raw_text.lstrip().startswith("/"):
+        body, prefixed_at = _command_body(raw_text)
+        if group_id and not body.startswith("/"):
             raw_message = message.get("raw_message", kwargs.get("raw_message", ""))
-            mentioned = bool(message.get("is_at") or message.get("is_mentioned") or kwargs.get("is_at") or kwargs.get("is_mentioned") or raw_text.lstrip().startswith("@"))
+            mentioned = bool(prefixed_at or message.get("is_at") or message.get("is_mentioned") or kwargs.get("is_at") or kwargs.get("is_mentioned"))
             if isinstance(raw_message, str):
                 mentioned = mentioned or "type='at'" in raw_message or 'type="at"' in raw_message or "AtComponent" in raw_message
             elif isinstance(raw_message, (list, tuple)):
@@ -446,8 +487,8 @@ class TldrPlugin(MaiBotPlugin):
         if account_id and user_id == account_id:
             return
         processed = str(message.get("processed_plain_text") or "")
-        stripped = re.sub(r"^@\S+\s+", "", processed.lstrip())
-        if message.get("is_notify") or message.get("is_command") or re.fullmatch(COMMAND_PATTERN, processed) or re.fullmatch(COMMAND_PATTERN, stripped):
+        body, _ = _command_body(processed)
+        if message.get("is_notify") or message.get("is_command") or re.fullmatch(COMMAND_PATTERN, body):
             return
         task = asyncio.create_task(self._auto_link_worker(message, settings, info, user_id, account_id))
         self._auto_tasks.add(task)
@@ -459,26 +500,12 @@ class TldrPlugin(MaiBotPlugin):
             return
         try:
             route = route_target(target, settings.sources)
-            if route.source_type is SourceType.CHAT: return
-            if route.source_type is SourceType.BILIBILI and not settings.trigger.auto_link_bilibili: return
-            if route.source_type is SourceType.WECHAT and not settings.trigger.auto_link_wechat: return
-            if route.source_type is SourceType.TIEBA and not settings.trigger.auto_link_tieba: return
-            if route.source_type is SourceType.WEIBO and not settings.trigger.auto_link_weibo: return
-            if route.source_type is SourceType.NGA and not settings.trigger.auto_link_nga: return
-            if route.source_type is SourceType.XIAOHEIHE and not settings.trigger.auto_link_xiaoheihe: return
-            if route.source_type is SourceType.XIAOHONGSHU and not settings.trigger.auto_link_xiaohongshu: return
-            if route.source_type is SourceType.GITHUB and not settings.trigger.auto_link_github: return
-            if route.source_type is SourceType.WEB:
-                if not settings.trigger.auto_link_web:
-                    return
-                host = (urlsplit(route.target).hostname or "").lower().strip(".")
-                domains = ignored_domains(settings.trigger.auto_link_web_blacklist)
-                if any(host == domain or host.endswith("." + domain) for domain in domains):
-                    return
             group_info = message.get("group_info") or (info.get("group_info") if isinstance(info, dict) else {}) or {}
             group_id = str(group_info.get("group_id") or message.get("group_id") or "") if isinstance(group_info, dict) else ""
             group_id = group_id.strip()
             stream_id = str(message.get("session_id") or message.get("stream_id") or "").strip()
+            if not _auto_allowed(settings, route, group_id, stream_id):
+                return
             if not stream_id and hasattr(self.ctx, "chat") and hasattr(self.ctx.chat, "open_session"):
                 opened = await self.ctx.chat.open_session(
                     str(message.get("platform") or "qq"), "group" if group_id else "private",
@@ -488,18 +515,19 @@ class TldrPlugin(MaiBotPlugin):
                 if isinstance(opened, dict):
                     stream = opened.get("stream") if isinstance(opened.get("stream"), dict) else opened
                     stream_id = str(stream.get("stream_id") or stream.get("session_id") or "").strip()
+                if not _auto_allowed(settings, route, group_id, stream_id):
+                    return
             if not stream_id:
-                return
-            allowed = settings.trigger.auto_link_allowed_groups
-            if group_id and allowed and not any(item.strip() in {group_id, stream_id} for item in allowed):
                 return
             msg_id = str(message.get("message_id") or (info.get("message_id") if isinstance(info, dict) else "") or "")
             if msg_id and not self._auto_seen.remember_once((stream_id, msg_id), True, ttl_seconds=300):
                 return
             interval = settings.trigger.auto_link_group_cooldown_seconds
-            if interval > 0 and not self._auto_group_cooldown.remember_once(stream_id, True, ttl_seconds=interval):
+            if group_id and interval > 0 and not self._auto_group_cooldown.remember_once(stream_id, True, ttl_seconds=interval):
                 return
             summary = await self._run(target, stream_id, group_id=group_id, mode="auto")
+            if not _auto_allowed(cast(TldrConfig, self.config), route, group_id, stream_id):
+                return
             await self._send_summary(summary, stream_id, account_id=account_id)
         except TldrError as err:
             self.ctx.logger.info("auto link skipped: %s",err.log_fields())

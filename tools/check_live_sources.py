@@ -20,7 +20,7 @@ from tldr_core.pipeline import TldrPipeline
 SAMPLES = {
     "wechat": "https://mp.weixin.qq.com/s/3i-bOEtM78xKSku5ndqp7Q",
     "bilibili": "https://www.bilibili.com/video/BV1GJ411x7h7",
-    "tieba": "https://tieba.baidu.com/p/3138733512",
+    "tieba": "https://tieba.baidu.com/p/8651017931",
     "weibo": "https://m.weibo.cn/detail/P5kWdcfDe",
     "nga": "https://bbs.nga.cn/read.php?tid=48184672",
     "xiaoheihe": "https://www.xiaoheihe.cn/app/bbs/link/201399520",
@@ -39,7 +39,8 @@ async def probe(pipeline: TldrPipeline, name: str) -> int:
 
 
 async def check(names: list[str], timeout: float) -> int:
-    pipeline = TldrPipeline(TldrConfig(network={"retry_count": 0, "timeout_seconds": min(120, max(2, math.ceil(timeout)))}))
+    attempt_timeout = max(2, min(8, math.floor(timeout / 3)))
+    pipeline = TldrPipeline(TldrConfig(network={"retry_count": 2, "timeout_seconds": attempt_timeout}))
     failures = 0
     print("平台         结果    用时     详情")
     for name in names:

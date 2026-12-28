@@ -186,7 +186,7 @@ class TldrPipeline:
     ) -> SummaryResult:
         route = self._route(target, stream_id, group_id=group_id)
         route_key = f"{self._cache_route_key(ctx, route)}:c{self._chunk_limit(mode)}"
-        cooldown_key = (stream_id, route_key)
+        cooldown_key = (stream_id, route_key, mode)
         cooldown_seconds = self.settings.trigger.cooldown_seconds
         if cooldown_seconds > 0 and not self.cooldowns.remember_once(
             cooldown_key, True, ttl_seconds=cooldown_seconds
@@ -206,6 +206,10 @@ class TldrPipeline:
             def cleanup(done: asyncio.Task[SummaryResult]) -> None:
                 if self.inflight.get(key) is done:
                     self.inflight.pop(key, None)
+                if not done.cancelled():
+                    done.exception()
 
             task.add_done_callback(cleanup)
+        if mode == "auto":
+            return await asyncio.shield(task)
         return await task

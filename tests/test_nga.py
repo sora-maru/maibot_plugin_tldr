@@ -222,6 +222,7 @@ def test_share_trigger_and_settings():
         assert extract_auto_link_target(message) == THREAD
     for enabled in (False, True):
         settings = TldrConfig(trigger={"auto_link_nga": enabled, "auto_link_web": False})
+        plugin.set_plugin_config(settings.model_dump())
         asyncio.run(plugin._auto_link_worker(message, settings, {}, "user", "bot"))
         assert plugin._run.await_count == int(enabled)
     plugin._run.assert_awaited_once_with(THREAD, "group", group_id="", mode="auto")

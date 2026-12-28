@@ -43,6 +43,7 @@ def test_source_controls_and_share_links(source, label, url):
         assert extract_auto_link_target(message) == url
     for enabled in (False, True):
         settings = TldrConfig(trigger={trigger: enabled, "auto_link_web": False})
+        plugin.set_plugin_config(settings.model_dump())
         asyncio.run(plugin._auto_link_worker(message, settings, {}, "user", "bot"))
         assert plugin._run.await_count == int(enabled)
     plugin._run.assert_awaited_once_with(url, "group", group_id="", mode="auto")

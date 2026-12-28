@@ -1,4 +1,5 @@
 import asyncio
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -8,7 +9,7 @@ from maibot_sdk.context import PluginContext
 from pydantic import ValidationError
 
 from config import TldrConfig
-from plugin import HELP_TEXT, create_plugin, format_summary
+from plugin import COMMAND_PATTERN, HELP_TEXT, create_plugin, format_summary
 from tldr_core.cache import MemoryCache
 from tldr_core.errors import PermissionDenied, RateLimited, SourceUnavailable
 from tldr_core.extractors import ExtractionRequest, WebExtractor
@@ -61,6 +62,18 @@ def test_allowlist_manual_and_private(group, stream, allowed):
         ctx.send.text.assert_not_awaited()
     assert command(plugin, URL, group_id=group)[0]
     plugin._run.assert_awaited_with(URL, "room", group_id=group)
+
+
+def test_private_links_ignore_all_group_filters():
+    plugin, ctx = setup(trigger={
+        "auto_link_allowed_groups": ["42"], "auto_link_web_blacklist": ["example.com"],
+        "auto_link_group_cooldown_seconds": 15,
+    })
+    plugin._run = AsyncMock(return_value=SUMMARY)
+    for index, url in enumerate((URL, "https://sub.example.com/next", "https://other.test/page")):
+        asyncio.run(automatic(plugin, url, group="", stream="private", message_id=str(index)))
+    assert plugin._run.await_count == ctx.send.text.await_count == 3
+    assert plugin._auto_group_cooldown.get("private") is None
 
 
 def test_domain_boundaries_and_order():
@@ -116,6 +129,124 @@ def test_zero_interval_preserves_message_dedupe():
     for message_id in ("1", "1", "2", "", ""):
         asyncio.run(automatic(plugin, message_id=message_id))
     assert plugin._run.await_count == 4
+
+
+@pytest.mark.parametrize("version,prefix,suffix", [
+    ("1.4.10", f"[回复了张三的消息: {URL}]", "/省流"),
+    ("1.5.0", f"[回复了小明 [管理员]的消息: [图片]\n正文\n{URL}]", "\n/省流"),
+    ("1.4.10", f"[回复了一条作者未核验的消息: {URL}]", "@机器人 省流"),
+    ("1.5.0", "[回复了一条消息，但原消息已无法访问]", "@机器人 /省流"),
+    ("1.5.0", f"[回复了小明的消息: [回复了张三的消息: {URL}] /省流]", "/省流"),
+])
+def test_host_reply_command_chain(version, prefix, suffix):
+    async def exercise():
+        plugin, ctx = setup()
+        plugin._run = AsyncMock(return_value=SUMMARY)
+        ctx.message.get_recent.return_value = [{"message_id": "old", "processed_plain_text": URL}]
+        processed = " ".join([prefix, suffix])
+        message = {
+            "processed_plain_text": processed, "stream_id": "room", "group_info": {"group_id": "42"},
+            "raw_message": [{"type": "reply", "data": {"target_message_id": "old"}}],
+        }
+        if version == "1.5.0":
+            message["reply_to"] = "old"
+        command_text = processed.strip()
+        pattern = next(entry["metadata"]["command_pattern"] for entry in plugin.get_components() if entry["name"] == "shengliu")
+        match = re.compile(pattern).search(command_text)
+        assert match and match.groupdict() == {"target": None}
+        assert re.fullmatch(pattern, command_text)
+        await plugin.tldr_auto_link(message)
+        assert not plugin._auto_tasks
+        result = await plugin.handle_tldr(stream_id="room", matched_groups=match.groupdict(), text=processed, message=message)
+        assert result == (True, format_summary(SUMMARY), 2)
+        ctx.message.get_recent.assert_awaited_once_with("room", 50)
+        plugin._run.assert_awaited_once_with(URL, "room", group_id="42")
+        ctx.send.text.assert_awaited_once()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("text", [
+    "这个省流靠谱吗？", "有人说 /省流", "[回复了张三的消息: 原文] 请帮我省流一下",
+    "[回复了张三的消息: /省流] 只是讨论省流", "[回复了张三的消息: 原文] @机器人 你能省流吗",
+    "[普通聊天] /省流", "前一句\n[回复了张三的消息: 原文] /省流", "[回复了张三的消息: 原文] /省流一下",
+    "[回复了张三的消息: 原文] 今天聊聊\n/省流", "[回复了张三的消息: 原文] /省流\n继续聊天",
+    "[回复了张三的消息: [图片] /省流 cv123]",
+])
+def test_host_reply_not_a_command(text):
+    assert not re.search(COMMAND_PATTERN, text)
+
+
+def test_host_reply_long_input_and_group_bare_command():
+    prefix = "[回复了张三的消息: " + "[文本] 的消息: \n" * 10000 + "] "
+    assert not re.search(COMMAND_PATTERN, prefix + "这个省流不错")
+    assert re.search(COMMAND_PATTERN, prefix + "/省流 cv123")["target"] == "cv123"
+    plugin, ctx = setup()
+    result = asyncio.run(plugin.handle_tldr(stream_id="room", group_id="42", text=prefix + "省流", reply_to="old"))
+    assert result == (False, "", 0)
+    ctx.message.get_recent.assert_not_awaited()
+
+
+@pytest.mark.parametrize("section,changes", [
+    ("plugin", {"enabled": False}), ("trigger", {"auto_link_enabled": False}),
+    ("trigger", {"auto_link_web": False}), ("sources", {"web_enabled": False}),
+    ("trigger", {"auto_link_allowed_groups": ["another"]}), ("trigger", {"auto_link_web_blacklist": ["example.com"]}),
+])
+def test_worker_rechecks_live_config_before_sending(section, changes):
+    async def exercise():
+        plugin, ctx = setup()
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def delayed(*args, **kwargs):
+            started.set()
+            await release.wait()
+            return SUMMARY
+
+        plugin._run = delayed
+        worker = asyncio.create_task(automatic(plugin))
+        await asyncio.wait_for(started.wait(), 2)
+        updated = plugin.config.model_dump()
+        updated[section].update(changes)
+        plugin.set_plugin_config(updated)
+        await plugin.on_config_update(CONFIG_RELOAD_SCOPE_SELF, updated, "2")
+        release.set()
+        await worker
+        ctx.send.text.assert_not_awaited()
+        ctx.send.hybrid.assert_not_awaited()
+        ctx.logger.info.assert_called_once()
+
+    asyncio.run(exercise())
+
+
+def test_reload_cancels_auto_worker_but_not_shared_manual_summary():
+    async def exercise():
+        plugin, ctx = setup(summary={"max_chunks": 2})
+        pipeline = plugin._get_pipeline()
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def compute(*args):
+            started.set()
+            await release.wait()
+            return SUMMARY
+
+        pipeline._compute = AsyncMock(side_effect=compute)
+        await plugin.tldr_auto_link({"processed_plain_text": URL, "stream_id": "room", "group_id": "42"})
+        await asyncio.wait_for(started.wait(), 2)
+        worker, = plugin._auto_tasks
+        manual = asyncio.create_task(plugin._run(URL, "room"))
+        await asyncio.sleep(0)
+        updated = plugin.config.model_dump()
+        updated["trigger"]["auto_link_enabled"] = False
+        plugin.set_plugin_config(updated)
+        await plugin.on_config_update(CONFIG_RELOAD_SCOPE_SELF, updated, "2")
+        release.set()
+        assert await manual == SUMMARY
+        await asyncio.gather(worker, return_exceptions=True)
+        assert worker.cancelled()
+        pipeline._compute.assert_awaited_once()
+        ctx.send.text.assert_not_awaited()
+
+    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("metadata", [
@@ -261,6 +392,41 @@ def test_command_tool_and_automatic_limits(stage):
     ctx.logger.info.assert_called_once()
 
 
+def test_manual_after_auto_shares_cache_not_cooldown():
+    async def exercise():
+        plugin, ctx = setup(summary={"max_chunks": 2, "auto_max_chunks": 2})
+        pipeline = plugin._get_pipeline()
+        content = ExtractedContent(source_type="web", title="正文", source_key="web", text="资料")
+        extract = AsyncMock(return_value=content)
+        pipeline._extractor = Mock(return_value=SimpleNamespace(extract=extract))
+        await automatic(plugin)
+        request = {"stream_id": "room", "group_id": "42", "text": f"/省流 {URL}", "matched_groups": {"target": URL}}
+        assert (await plugin.handle_tldr(**request))[0]
+        assert await plugin.handle_tldr(**request) == (False, "", 0)
+        with pytest.raises(RateLimited) as error:
+            await plugin._run(URL, "room", mode="auto")
+        assert error.value.stage == "cooldown"
+        assert ctx.send.text.await_count == 2
+        extract.assert_awaited_once()
+        ctx.llm.generate.assert_awaited_once()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("card_enabled,sent", [(True, True), (False, True), (True, False)])
+def test_short_body_with_long_url_never_forwards(card_enabled, sent):
+    plugin, ctx = setup(card={"enabled": card_enabled, "min_card_chars": 20, "forward_threshold_chars": 50})
+    summary = SUMMARY.model_copy(update={"source_url": URL + "a" * 500})
+    ctx.send.forward = AsyncMock(return_value=True)
+    ctx.send.text.return_value = sent
+    with patch("tldr_core.renderer.CardRenderer.render_png", new_callable=AsyncMock) as renderer:
+        result = asyncio.run(plugin._send_summary(summary, "room"))
+        assert result == (sent, format_summary(summary) if sent else "")
+        renderer.assert_not_awaited()
+    ctx.send.text.assert_awaited_once_with(format_summary(summary), "room")
+    ctx.send.forward.assert_not_awaited()
+
+
 def test_web_429_and_fetch_only_permissions():
     http = SimpleNamespace(fetch=AsyncMock(return_value={"status": 429}))
     with pytest.raises(RateLimited):
@@ -329,6 +495,14 @@ def test_schema_and_legacy_defaults(section, key, default, label, bounds):
         for value in (bounds[0] - 1, bounds[1] + 1):
             with pytest.raises(ValidationError):
                 TldrConfig.model_validate({section: {key: value}})
+
+
+@pytest.mark.parametrize("timeout,attempt", [(2, 2), (20, 6), (60, 8)])
+def test_live_network_retry_budget(timeout, attempt):
+    with patch.object(live, "probe", return_value=100) as probe:
+        assert asyncio.run(live.check(["tieba"], timeout)) == 0
+        network = probe.await_args.args[0].settings.network
+        assert (network.retry_count, network.timeout_seconds) == (2, attempt)
 
 
 def test_live_cli_offline_routes_and_exit_codes(capsys):

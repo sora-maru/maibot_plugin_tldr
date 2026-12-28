@@ -61,12 +61,12 @@ class TriggerSettings(PluginConfigBase):
         json_schema_extra={"label": "自动省流生效群号（留空全部）", "hint": "留空则所有群聊均可自动省流；填写 QQ 群号后仅在指定群生效。"},
     )
     auto_link_group_cooldown_seconds: int = Field(
-        default=15, ge=0, le=3600, description="同一会话内两次自动链接省流的最短间隔（秒），0 表示不限制；不影响手动 /省流。",
+        default=15, ge=0, le=3600, description="同一群聊内两次自动链接省流的最短间隔（秒），0 表示不限制；不影响私聊和手动 /省流。",
         json_schema_extra={"label": "同群自动省流间隔（秒）"},
     )
     auto_link_web_blacklist: list[str] = Field(
-        default_factory=list, description="自动省流跳过的普通网页域名及其子域名（例如 example.com）；不影响手动 /省流。",
-        json_schema_extra={"label": "自动省流忽略网页域名", "hint": "每项填写域名（如 baidu.com），自动跳过该域名及其子域名。"},
+        default_factory=list, description="群聊自动省流跳过的普通网页域名及其子域名（例如 example.com）；不影响私聊和手动 /省流。",
+        json_schema_extra={"label": "自动省流忽略网页域名", "hint": "每项填写域名（如 baidu.com），群聊自动省流时跳过该域名及其子域名。"},
     )
     auto_link_bilibili: bool = Field(default=True, description="是否自动处理哔哩哔哩视频、专栏、图文动态与小程序分享链接。", json_schema_extra={"label": "自动省流 B 站与小程序"})
     auto_link_wechat: bool = Field(default=True, description="是否自动处理微信公众号文章链接。", json_schema_extra={"label": "自动省流微信公众号"})
