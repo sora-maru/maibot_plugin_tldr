@@ -14,6 +14,22 @@ from .errors import PermissionDenied, SourceUnavailable, TldrError, UnsupportedS
 MAX_REDIRECTS = 5
 MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 MAX_DECOMPRESSED_BYTES = 10 * 1024 * 1024
+_NON_LOCAL_POISON_NETS = (
+    ipaddress.IPv6Network("2001::/32"),
+    ipaddress.IPv4Network("198.18.0.0/15"),
+)
+
+
+class _ProxyFallbackDnsError(OSError):
+    pass
+
+
+def _is_poison_or_fake_ip(value: str) -> bool:
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return any(address in network for network in _NON_LOCAL_POISON_NETS)
 
 
 def _public_ip(value: str) -> bool:
@@ -62,13 +78,28 @@ def _validate_proxy_target(url: str) -> None:
     raise PermissionDenied(source_type="web", stage="url")
 
 
-async def resolve_public(host: str, port: int) -> list[str]:
+def _filter_public_addresses(addresses: list[str], *, allow_proxy_fallback: bool) -> list[str]:
+    public_addresses = []
+    saw_poison_or_fake = False
+    for address in addresses:
+        if _public_ip(address):
+            public_addresses.append(address)
+        elif _is_poison_or_fake_ip(address):
+            saw_poison_or_fake = True
+        else:
+            raise PermissionDenied(source_type="web", stage="dns")
+    if public_addresses:
+        return public_addresses
+    if saw_poison_or_fake and allow_proxy_fallback:
+        raise _ProxyFallbackDnsError("dns poisoned or fake ip")
+    raise PermissionDenied(source_type="web", stage="dns")
+
+
+async def resolve_public(host: str, port: int, *, allow_proxy_fallback: bool = False) -> list[str]:
     loop = asyncio.get_running_loop()
     infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     addresses = list(dict.fromkeys(str(info[4][0]) for info in infos))
-    if not addresses or any(not _public_ip(address) for address in addresses):
-        raise PermissionDenied(source_type="web", stage="dns")
-    return addresses
+    return _filter_public_addresses(addresses, allow_proxy_fallback=allow_proxy_fallback)
 
 
 def _decompress_limited(raw: bytes, encoding: str, maximum: int) -> bytes:
@@ -216,12 +247,16 @@ class SafeHttpClient:
             return response
         raise SourceUnavailable(source_type="web", stage="redirect")
 
+    async def _resolve_direct(self, host: str, port: int) -> list[str]:
+        if self.resolver is None or self.resolver is resolve_public:
+            return await resolve_public(host, port, allow_proxy_fallback=bool(self.proxy_url))
+        addresses = await self.resolver(host, port)
+        return _filter_public_addresses(addresses, allow_proxy_fallback=bool(self.proxy_url))
+
     async def _call_fetcher(self, url: str, headers: dict[str, str] | None, proxy: str | None) -> Any:
         if not proxy and self.resolver is not None:
             parsed = urlsplit(url)
-            addresses = await self.resolver(parsed.hostname or "", parsed.port or (443 if parsed.scheme == "https" else 80))
-            if not addresses or any(not _public_ip(address) for address in addresses):
-                raise PermissionDenied(source_type="web", stage="dns")
+            await self._resolve_direct(parsed.hostname or "", parsed.port or (443 if parsed.scheme == "https" else 80))
         try:
             parameters = inspect.signature(self.fetcher).parameters
         except (TypeError, ValueError):
@@ -247,10 +282,7 @@ class SafeHttpClient:
 
         class Resolver(aiohttp.abc.AbstractResolver):
             async def resolve(self, host: str, port: int = 0, family: int = socket.AF_UNSPEC) -> list[dict[str, Any]]:
-                if self_outer.resolver is not None:
-                    values = await self_outer.resolver(host, port)
-                else:
-                    values = await resolve_public(host, port)
+                values = await self_outer._resolve_direct(host, port)
                 addresses[host] = values
                 return [{"hostname": host, "host": value, "port": port, "family": family, "proto": 0, "flags": 0} for value in values]
 

@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from config import NetworkSettings, TldrConfig
 from tldr_core.errors import PermissionDenied, SourceUnavailable, UnsupportedSource
-from tldr_core.http_safe import SafeHttpClient
+from tldr_core.http_safe import SafeHttpClient, resolve_public
 from tldr_core.models import SourceType
 from tldr_core.pipeline import TldrPipeline
 from tldr_core.router import Route
@@ -146,7 +146,55 @@ def test_redirect_restarts_attempts_and_checks_target():
     assert fetcher.await_args.kwargs["headers"] == {}
 
 
-def test_aiohttp_connector_and_timeout(monkeypatch):
+@pytest.mark.parametrize("address", ["198.18.0.15", "198.19.255.254", "2001::1"])
+@pytest.mark.parametrize("proxy_url", ["", PROXY], ids=["direct", "proxy"])
+@pytest.mark.parametrize("builtin", [True, False])
+def test_poison_only_never_connects_directly(monkeypatch, address, proxy_url, builtin):
+    if builtin:
+        lookup = AsyncMock(return_value=[(0, 0, 0, "", (address, 443))])
+        monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", lookup)
+        resolver = resolve_public
+    else:
+        lookup = resolver = AsyncMock(return_value=[address])
+    fetcher = AsyncMock(return_value={"body": b"ok"})
+    client = SafeHttpClient(fetcher, resolver=resolver, proxy_url=proxy_url)
+    if proxy_url:
+        assert asyncio.run(client.fetch(URL))["body"] == b"ok"
+        fetcher.assert_awaited_once_with(URL, headers=None, proxy=PROXY)
+    else:
+        with pytest.raises(PermissionDenied) as caught:
+            asyncio.run(client.fetch(URL))
+        assert (caught.value.source_type, caught.value.stage) == ("web", "dns")
+        fetcher.assert_not_awaited()
+    lookup.assert_awaited_once()
+
+
+@pytest.mark.parametrize("proxy_url", ["", PROXY], ids=["direct", "proxy"])
+@pytest.mark.parametrize("addresses", [
+    ["199.16.158.12", "127.0.0.1"], ["199.16.158.12", "169.254.169.254"],
+    ["::ffff:127.0.0.1"], ["::ffff:198.18.0.15"], ["198.18.0.15", "10.0.0.1"],
+    ["2001::1", "fd00::1"], ["fe80::1"], ["100.64.0.1"], ["224.0.0.1"], ["::"], [],
+])
+def test_unsafe_dns_denied_without_retry_or_proxy(addresses, proxy_url):
+    resolver = AsyncMock(return_value=addresses)
+    fetcher = AsyncMock()
+    client = SafeHttpClient(fetcher, resolver=resolver, proxy_url=proxy_url)
+    with pytest.raises(PermissionDenied) as caught:
+        asyncio.run(client.fetch(URL))
+    assert (caught.value.source_type, caught.value.stage) == ("web", "dns")
+    resolver.assert_awaited_once_with("api.github.com", 443)
+    fetcher.assert_not_awaited()
+
+
+@pytest.mark.parametrize("builtin", [True, False])
+def test_aiohttp_connector_and_timeout(monkeypatch, builtin):
+    addresses = ["199.16.158.12", "2001::1"]
+    if builtin:
+        lookup = AsyncMock(return_value=[(0, 0, 0, "", (address, 443)) for address in addresses])
+        monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", lookup)
+        resolver = None
+    else:
+        resolver = AsyncMock(return_value=addresses)
     connector = Mock()
     session = MagicMock()
     request = MagicMock()
@@ -155,10 +203,18 @@ def test_aiohttp_connector_and_timeout(monkeypatch):
     response.content.iter_chunked.return_value.__aiter__.return_value = [b"ok"]
     context = MagicMock()
     context.__aenter__.return_value = response
-    request.side_effect = [TimeoutError(), context]
+
+    async def direct_connect():
+        records = await connector.call_args.kwargs["resolver"].resolve("api.github.com", 443)
+        assert [record["host"] for record in records] == ["199.16.158.12"]
+        raise TimeoutError()
+
+    direct = MagicMock()
+    direct.__aenter__.side_effect = direct_connect
+    request.side_effect = [direct, context]
     monkeypatch.setattr(aiohttp, "TCPConnector", connector)
     monkeypatch.setattr(aiohttp, "ClientSession", session)
-    client = SafeHttpClient(proxy_url=PROXY, timeout_seconds=7)
+    client = SafeHttpClient(resolver=resolver, proxy_url=PROXY, timeout_seconds=7)
     assert asyncio.run(client.fetch(URL))["body"] == b"ok"
     assert "resolver" in connector.call_args_list[0].kwargs
     assert connector.call_args.kwargs == {"use_dns_cache": False}
