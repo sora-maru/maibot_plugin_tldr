@@ -138,7 +138,6 @@ class NetworkSettings(PluginConfigBase):
         json_schema_extra={
             "label": "代理地址", "placeholder": "例如：http://127.0.0.1:7890",
             "hint": "支持 http:// 或 https:// 代理，如 Clash 或 v2rayN 的 HTTP 代理端口。",
-            "x-widget": "password",
         },
     )
     timeout_seconds: int = Field(

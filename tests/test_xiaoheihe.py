@@ -21,6 +21,7 @@ from tldr_core.router import route_target
 
 POST = "https://www.xiaoheihe.cn/app/bbs/link/201399520"
 SHARE = "https://api.xiaoheihe.cn/v3/bbs/app/api/web/share?from=qq&link_id=201399520&ref=1"
+APP_SHARE = "https://api.xiaoheihe.cn/v3/bbs/app/api/web/share?link_id=4e4973171293&new_post_share_style_v2=1"
 SHORT = '<title>小黑盒 - 八千万游戏玩家社区</title><div class="article-content">今天开测了！</div>'
 TREE = "/bbs/app/link/tree"
 VIEW = "/bbs/app/link/web/view"
@@ -40,8 +41,10 @@ def test_hkey_v2():
     POST, SHARE, "xiaoheihe.cn/app/bbs/link/201399520", "m.xiaoheihe.cn/app/bbs/link/201399520/?from=qq",
     "www.xiaoheihe.cn/bbs/link/201399520#comments", "api.xiaoheihe.cn/maxnews/app/share/detail/201399520",
     "api.xiaoheihe.cn/bbs/app/link/web/view?link_id=201399520",
+    "xiaoheihe.cn/bbs/post_share?link_id=201399520", "https://www.xiaoheihe.cn/bbs/post_share?link_id=201399520",
+    "m.xiaoheihe.cn/bbs/post_share?link_id=201399520",
 ])
-@pytest.mark.parametrize("link_id", ["201399520", "a901BCf", "12345"])
+@pytest.mark.parametrize("link_id", ["201399520", "a901BCf", "12345", "4e4973171293"])
 def test_post_routes(target, link_id):
     target = target.replace("201399520", link_id)
     route = route_target(target, SourceSettings(web_enabled=False))
@@ -56,12 +59,44 @@ def test_post_routes(target, link_id):
     POST.replace("201399520", "latest"), POST.replace("201399520", "BV1234"),
     SHARE.replace("201399520", "BV1234"), SHARE.replace("201399520", "a12f"),
     "api.xiaoheihe.cn/maxnews/app/share/detail/1234",
+    "xiaoheihe.cn/bbs/post_share", "m.xiaoheihe.cn/bbs/post_share?link_id=12345&link_id=67890",
 ])
 def test_route_errors(target):
     for enabled, error in [(True, UnsupportedSource), (False, PermissionDenied)]:
         with pytest.raises(error) as caught:
             route_target(target if enabled else POST, SourceSettings(xiaoheihe_enabled=enabled))
         assert caught.value.log_fields() == {"source_type": "xiaoheihe", "stage": "route"}
+
+
+def test_group_app_share_json_view():
+    target = extract_auto_link_target({"processed_plain_text": f"[小黑盒] 游戏攻略 链接: {APP_SHARE}"})
+    assert target == APP_SHARE
+    route = route_target(target, SourceSettings(web_enabled=False))
+    assert route.source_type is SourceType.XIAOHEIHE
+    link = {
+        "title": "游戏攻略", "poster": {"username": "发帖人"}, "topics": [{"name": "攻略区"}],
+        "description": "不重复摘要",
+        "content": [
+            {"type": "text", "text": '查看<a href="heybox://game/123">游戏</a>[cube_smile]'},
+            {"type": "html", "html": "<p>升级<b>装备</b></p>"},
+            {"type": "img", "description": "路线图"},
+        ],
+    }
+    fetcher = AsyncMock(return_value={"body": json.dumps({"status": "ok", "result": {"link": link}})})
+    extractor = XiaoheiheExtractor(SafeHttpClient(fetcher))
+    content = asyncio.run(extractor.extract(None, ExtractionRequest(target=route.target)))
+    fetcher.assert_awaited_once()
+    url = urlsplit(fetcher.await_args.args[0])
+    assert url.path == VIEW and "Cookie" not in fetcher.await_args.kwargs["headers"]
+    assert {"link_id": ["4e4973171293"], "return_json": ["1"]}.items() <= parse_qs(url.query).items()
+    assert content.title == "游戏攻略"
+    assert content.text.splitlines() == ["作者：发帖人", "社区：攻略区", "查看游戏", "升级装备", "配图说明：路线图"]
+
+
+def test_json_view_uses_description_when_blocks_have_no_text():
+    link = {"user": {"username": "玩家"}, "content": [{"type": "img"}], "description": "<p>短帖[cube_1]</p>"}
+    fetcher = AsyncMock(return_value={"json": {"status": "ok", "result": {"link": link}}})
+    assert extract(fetcher).text.splitlines() == ["作者：玩家", "短帖"]
 
 
 def test_anonymous_view():
@@ -86,7 +121,7 @@ def test_anonymous_view():
     assert params == {
         "link_id": ["201399520"], "app": ["heybox"], "os_type": ["web"], "x_app": ["heybox_website"],
         "x_client_type": ["web"], "x_os_type": ["Windows"], "x_client_version": [""], "client_type": ["web"],
-        "web_version": ["3.0"], "version": ["999.0.4"],
+        "web_version": ["3.0"], "version": ["999.0.4"], "return_json": ["1"],
     }
     assert content.source_type is SourceType.XIAOHEIHE
     assert content.source_key == "xiaoheihe:201399520" and content.source_url == POST
@@ -137,6 +172,7 @@ def test_token_tree(body):
     fetcher.assert_awaited_once()
     url = urlsplit(fetcher.await_args.args[0])
     assert url.path == TREE and "test-token" not in url.query
+    assert "return_json" not in parse_qs(url.query)
     assert fetcher.await_args.kwargs["headers"] == {"Cookie": "x_xhh_tokenid=test-token"}
     assert {"page": ["1"], "is_first": ["1"], "limit": ["20"], "owner_only": ["0"], "index": ["1"]}.items() <= parse_qs(url.query).items()
     assert content.title == "新作"

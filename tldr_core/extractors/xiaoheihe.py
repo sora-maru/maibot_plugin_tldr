@@ -144,17 +144,19 @@ class XiaoheiheExtractor(BaseExtractor):
         path = parsed.path.rstrip("/")
         link_id = ""
         if parsed.scheme in ("http", "https") and parsed.username is None:
-            if host in ("xiaoheihe.cn", "www.xiaoheihe.cn", "m.xiaoheihe.cn"):
+            web_host = host in ("xiaoheihe.cn", "www.xiaoheihe.cn", "m.xiaoheihe.cn")
+            if (web_host and path == "/bbs/post_share") or (
+                host == "api.xiaoheihe.cn" and path in ("/v3/bbs/app/api/web/share", _VIEW)
+            ):
+                values = parse_qs(parsed.query, keep_blank_values=True).get("link_id", [])
+                if len(values) == 1:
+                    link_id = values[0]
+            elif web_host:
                 match = re.fullmatch(r"/(?:app/)?bbs/link/([^/]+)", path)
                 if match:
                     link_id = match[1]
-            elif host == "api.xiaoheihe.cn":
-                if path in ("/v3/bbs/app/api/web/share", _VIEW):
-                    values = parse_qs(parsed.query, keep_blank_values=True).get("link_id", [])
-                    if len(values) == 1:
-                        link_id = values[0]
-                elif path.startswith("/maxnews/app/share/detail/"):
-                    link_id = path.removeprefix("/maxnews/app/share/detail/")
+            elif host == "api.xiaoheihe.cn" and path.startswith("/maxnews/app/share/detail/"):
+                link_id = path.removeprefix("/maxnews/app/share/detail/")
         if not re.fullmatch(r"[0-9a-fA-F]{5,}", link_id):
             raise UnsupportedSource(source_type="xiaoheihe", stage="route")
         return link_id, f"https://www.xiaoheihe.cn/app/bbs/link/{link_id}"
@@ -170,7 +172,9 @@ class XiaoheiheExtractor(BaseExtractor):
         nonce = secrets.token_hex(16).upper()
         params = dict(_WEB_PARAMS, link_id=link_id, hkey=get_hkey(path, timestamp, nonce), _time=str(timestamp), nonce=nonce)
         headers = {}
-        if path == _TREE and token:
+        if path == _VIEW:
+            params["return_json"] = "1"
+        elif path == _TREE and token:
             params.update(page="1", is_first="1", limit="20", owner_only="0", index="1")
             headers["Cookie"] = f"x_xhh_tokenid={token}"
         response = await self.http.fetch(f"https://api.xiaoheihe.cn{path}?{urlencode(params)}", headers=headers)
@@ -218,10 +222,12 @@ class XiaoheiheExtractor(BaseExtractor):
             if not isinstance(link, dict):
                 link = {"text": link}
             title = _name(link.get("title"))
-            author = _name(link.get("user") or link.get("author"))
+            author = _name(link.get("user")) or _name(link.get("poster")) or _name(link.get("author"))
             tags = link.get("topics") or link.get("topic") or []
             topics = [_name(tag) for tag in tags] if isinstance(tags, list) else [_name(tags)]
-            body = _blocks(link.get("text") or link.get("content") or link.get("blocks"))
+            body = _blocks(link.get("content")) or _blocks(link.get("text") or link.get("blocks"))
+            if not body:
+                body = _blocks(link.get("description"))
             video = link.get("video")
             if isinstance(video, dict):
                 body = "\n".join(filter(None, (body, _blocks({**video, "type": "video"}))))
