@@ -1,4 +1,5 @@
 import asyncio
+import json
 import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -126,6 +127,59 @@ def test_plain_reply_preserves_new_target(prefix):
     text = f"[回复了小明的消息: {prefix}https://old.example/a] {body}"
     assert strip_host_reply_prefix(text) == body
     assert_reply_hook({"processed_plain_text": text}, "https://new.example/b")
+
+
+@pytest.mark.parametrize("segment", [
+    {"type": "json", "data": {"text": f"分享 {URL}"}},
+    {"type": "json", "data": json.dumps({"prompt": f"分享 {URL}"})},
+    {"type": "card", "data": {"meta": {"desc": f"分享 {URL}"}}},
+    {"type": "xml", "data": f'<msg href="{URL}" title="分享"/>'},
+])
+def test_nested_reply_card_auto_and_manual(segment):
+    message = {"message_id": "1", "processed_plain_text": "[回复了甲的消息: https://old.example/a] [卡片]",
+               "raw_message": [{"type": "reply", "data": {"url": "https://old.example/a"}}, segment]}
+    assert_reply_hook(message, URL)
+    plugin, ctx = setup()
+    plugin._run = AsyncMock(return_value=SUMMARY)
+    ctx.message.get_recent.return_value = [message]
+    assert command(plugin, reply_to=1)[0]
+    plugin._run.assert_awaited_once_with(URL, "room", group_id="")
+
+
+@pytest.mark.parametrize("identifier", ["BV1GJ411x7h7", "av123"])
+def test_reply_card_identifier(identifier):
+    raw = [{"type": "reply"}, {"type": "json", "data": {"prompt": f"观看 {identifier}"}}]
+    assert extract_auto_link_target({"raw_message": raw}) == identifier
+
+
+def test_nested_reply_card_manual_long_text():
+    plugin, ctx = setup()
+    body = "长正文" * 30
+    raw = [{"type": "reply", "data": {"text": URL}},
+           {"type": "json", "data": json.dumps({"prompt": body, "preview": URL})}]
+    ctx.message.get_recent.return_value = [{"message_id": "1", "raw_message": raw}]
+    pipeline = plugin._get_pipeline()
+    pipeline.summarize_text = AsyncMock(return_value=SUMMARY)
+    assert command(plugin, reply_to=1)[0]
+    pipeline.summarize_text.assert_awaited_once_with(ctx, title="引用消息省流", text=body, source_key="quote:room:1")
+
+
+@pytest.mark.parametrize("text,body", [
+    ("[回复了甲的消息: [没配平] https://new.example/b", "https://new.example/b"),
+    ("[回复了甲的消息: 字] 后文 https://old.example/a] 哈哈", "哈哈"),
+    ("[回复了甲的消息: 字] 后文 https://old.example/a] 哈哈 [表情]", "哈哈 [表情]"),
+])
+def test_unbalanced_reply(text, body):
+    assert strip_host_reply_prefix(text) == body
+    assert_reply_hook({"processed_plain_text": text}, body if body.startswith("https") else None)
+
+
+@pytest.mark.parametrize("key", ["icon", "preview", "reply", "reply_message", "target_message_content"])
+def test_json_skip_keys_no_plain_fallback(key):
+    card = {key: {"jumpUrl": URL, "text": "BV1GJ411x7h7"}}
+    for field in ("processed_plain_text", "text", "message"):
+        for payload in (card, [card]):
+            assert extract_auto_link_target({field: "[回复了甲的消息: 旧] " + json.dumps(payload)}) is None
 
 
 def test_private_links_ignore_all_group_filters():

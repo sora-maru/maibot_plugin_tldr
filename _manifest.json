@@ -26,8 +26,9 @@
   "plugin_type": "tool",
   "display": {
     "icon": {
-      "type": "lucide",
-      "value": "file-text"
+      "type": "local",
+      "value": "assets/icon.png",
+      "fallback": "file-text"
     }
   },
   "dependencies": [

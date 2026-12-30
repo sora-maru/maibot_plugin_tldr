@@ -99,6 +99,10 @@ def test_manifest_and_sdk_components():
     manifest = json.loads((ROOT / "_manifest.json").read_text(encoding="utf-8"))
     assert manifest["manifest_version"] == 2
     assert manifest["plugin_type"] == "tool"
+    icon = manifest["display"]["icon"]
+    assert icon == {"type": "local", "value": "assets/icon.png", "fallback": "file-text"}
+    path = ROOT / icon["value"]
+    assert path.is_file() and 0 < path.stat().st_size <= 512 * 1024
     assert manifest["i18n"]["default_locale"] == "zh-CN"
     assert set(manifest["capabilities"]) == {
         "send.text", "send.hybrid", "send.forward", "render.html2png", "llm.generate",
