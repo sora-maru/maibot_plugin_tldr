@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from config import TldrConfig
 from plugin import COMMAND_PATTERN, HELP_TEXT, create_plugin, format_summary
+from tldr_core.auto_link import extract_auto_link_target, quoted_target, strip_host_reply_prefix
 from tldr_core.cache import MemoryCache
 from tldr_core.errors import PermissionDenied, RateLimited, SourceUnavailable
 from tldr_core.extractors import ExtractionRequest, WebExtractor
@@ -62,6 +63,69 @@ def test_allowlist_manual_and_private(group, stream, allowed):
         ctx.send.text.assert_not_awaited()
     assert command(plugin, URL, group_id=group)[0]
     plugin._run.assert_awaited_with(URL, "room", group_id=group)
+
+
+def assert_reply_hook(message, expected=None):
+    plugin, ctx = setup(trigger={"auto_link_enabled": True})
+    plugin._run = AsyncMock(return_value=SUMMARY)
+
+    async def exercise():
+        await plugin.tldr_auto_link(dict(message, stream_id="room", group_id="42"))
+        await asyncio.gather(*plugin._auto_tasks)
+
+    assert extract_auto_link_target(message) == expected
+    asyncio.run(exercise())
+    if expected:
+        plugin._run.assert_awaited_once_with(expected, "room", group_id="42", mode="auto")
+    else:
+        plugin._run.assert_not_awaited()
+        ctx.send.text.assert_not_awaited()
+
+
+@pytest.mark.parametrize("old", [URL, "BV1GJ411x7h7", '{"meta":{"jumpUrl":"https://old.example/a"}}'])
+def test_structured_reply_only_scans_current_author(old):
+    reply = {"type": "Reply", "data": {"target_message_id": "old", "target_message_content": old}}
+    message = {"raw_message": [reply, {"type": "text", "data": "哈哈"}],
+               "processed_plain_text": f"[回复了小明的消息: {old}] 哈哈", "text": URL, "message": URL}
+    assert_reply_hook(message)
+    assert quoted_target(message, URL) is None
+    message["raw_message"] = (reply, {"type": "text", "data": {"text": "看看 https://new.example/b"}})
+    assert_reply_hook(message, "https://new.example/b")
+    assert quoted_target(message, URL) == "https://new.example/b"
+
+
+@pytest.mark.parametrize("key", ["reply", "reply_message", "target_message_content"])
+def test_nested_reply_card_fields(key):
+    assert extract_auto_link_target({"raw_message": {key: {"jumpUrl": URL}}}) is None
+
+
+@pytest.mark.parametrize("text", ["BV1GJ411x7h7", "av123", '{"jumpUrl":"https://example.com/post"}'])
+def test_structured_reply_own_id_or_card(text):
+    raw = [{"type": "reply", "data": {"url": "https://old.example/a"}}, {"type": "text", "text": text}]
+    assert extract_auto_link_target({"raw_message": raw}) == (URL if text.startswith("{") else text)
+
+
+@pytest.mark.parametrize("text", [
+    "[回复了小明的消息: 快看 https://www.bilibili.com/video/BV1GJ411x7h7] 哈哈",
+    "[回复了小明的消息: [小黑盒] 标题 链接: https://api.xiaoheihe.cn/v3/bbs/app/api/web/share?link_id=4e4973171293] 笑死",
+    "[回复了一条作者未核验的消息: https://example.com/old] 同意",
+    "[CQ:reply,id=123] 哈哈",
+    "[回复了A的消息: [回复了B的消息: https://old.example/a] 嗯] 确实",
+    "  @某人 [回复了一条消息，但原消息已无法访问] [回复了A的消息: BV1GJ411x7h7] 哈哈",
+    "[回复了小明的消息: [未闭合 https://old.example/a] 哈哈",
+    '[回复了小明的消息: [CQ:json,data={"jumpUrl":"https://old.example/a"}]] 哈哈',
+])
+def test_plain_reply_ignores_old_target(text):
+    assert_reply_hook({"processed_plain_text": text})
+    assert extract_auto_link_target({"raw_message": text, "message": text, "text": text}) is None
+
+
+@pytest.mark.parametrize("prefix", ["", "[图片] "])
+def test_plain_reply_preserves_new_target(prefix):
+    body = "看这个新的 https://new.example/b [表情]"
+    text = f"[回复了小明的消息: {prefix}https://old.example/a] {body}"
+    assert strip_host_reply_prefix(text) == body
+    assert_reply_hook({"processed_plain_text": text}, "https://new.example/b")
 
 
 def test_private_links_ignore_all_group_filters():
@@ -454,7 +518,7 @@ def test_status_private_admin_only_and_redaction():
     success, report, level = command(plugin, "状态", user_info={"user_id": "99"})
     assert success and level == 2
     assert not any(marker in report for marker in ("private-", "781239", "blocked.example", "@"))
-    for label in ("v0.1.8", "手动 SESSDATA", "https://proxy.example:9443", "微信公众号", "百度贴吧", "微博", "NGA",
+    for label in ("v0.1.9", "手动 SESSDATA", "https://proxy.example:9443", "微信公众号", "百度贴吧", "微博", "NGA",
                   "小黑盒", "小红书", "GitHub", "通用网页", "群聊爬楼", "总开关", "命令", "工具", "超时", "重试",
                   "同群间隔：15", "允许群数：1", "忽略网页域名数：1", "自动内容块上限：2", "卡片最小字数：0", "阈值：200"):
         assert label in report
@@ -472,7 +536,7 @@ def test_status_fallback_and_login_labels(source, label):
     plugin, _ = setup()
     with patch("plugin.Path.read_text", side_effect=OSError), patch("plugin.resolve_bilibili_credential", return_value=({"sessdata": "sensitive"}, source)):
         report = command(plugin, "状态", is_local_operator=True)[1]
-    assert label in report and "未配置（直连）" in report and "0.1.8" in report and "sensitive" not in report
+    assert label in report and "未配置（直连）" in report and "0.1.9" in report and "sensitive" not in report
 
 
 @pytest.mark.parametrize("section,key,default,label,bounds", [

@@ -15,7 +15,8 @@ _SHARE_DOMAINS = BilibiliExtractor.supported_hosts | TiebaExtractor.domains | We
 _URL_RE = re.compile(r"https?://[^\s<>，！；]+", re.I)
 _ID_RE = re.compile(r"\b(?:BV[0-9A-Za-z]{10}|av\d+)\b", re.I)
 _TRAILING = "\uff09)]\u3001\u3002，！；？】》”’,\"' >"
-_SKIP_KEYS = {"icon", "preview"}
+_SKIP_KEYS = {"icon", "preview", "reply", "reply_message", "target_message_content"}
+_REPLY_PREFIX = re.compile(r"(?:@[^\s\[]+\s*)?(\[回复了)(?:一条消息，但原消息已无法访问\]|[^\n]*?的消息[:：])")
 _SKIP_HOSTS = {"m.q.qq.com", "open.gtimg.cn"}
 _IMAGE_EXT = re.compile(r"\.(?:jpg|jpeg|png|webp|gif)(?:$|[?#])", re.I)
 
@@ -40,14 +41,37 @@ def _clean(value: str) -> str | None:
     return value
 
 
+def strip_host_reply_prefix(text: str) -> str:
+    text = re.sub(r"\[CQ:reply(?:,[^\]]*)?\]", "", text, flags=re.I).lstrip()
+    while match := _REPLY_PREFIX.match(text):
+        depth = 0
+        for index in range(match.start(1), len(text)):
+            if text[index] == "[":
+                depth += 1
+            elif text[index] == "]":
+                depth -= 1
+                if depth == 0:
+                    text = text[index + 1:].lstrip()
+                    break
+        else:
+            return ""
+    return text
+
+
+def _is_reply(value: Any) -> bool:
+    return isinstance(value, dict) and str(value.get("type", "")).lower() == "reply"
+
+
 def _scan_card(value: Any, key: str = "") -> str | None:
     if isinstance(value, str):
-        for candidate in _json_candidates(value):
+        for candidate in _json_candidates(strip_host_reply_prefix(value)):
             found = _scan_card(candidate, key)
             if found:
                 return found
         return None
     if isinstance(value, dict):
+        if _is_reply(value):
+            return None
         for candidate in ("qqdocurl", "jumpUrl", "pcJumpUrl", "url"):
             if candidate in value and candidate not in _SKIP_KEYS:
                 found = _clean(str(value[candidate]))
@@ -59,7 +83,7 @@ def _scan_card(value: Any, key: str = "") -> str | None:
             found = _scan_card(child, str(child_key))
             if found:
                 return found
-    elif isinstance(value, list):
+    elif isinstance(value, (list, tuple)):
         for child in value:
             found = _scan_card(child, key)
             if found:
@@ -84,15 +108,35 @@ def _json_candidates(text: str) -> list[Any]:
     return candidates
 
 
-def extract_auto_link_target(message: dict[str, Any]) -> str | None:
+def _reply_text(message: dict[str, Any]) -> str | None:
     raw = message.get("raw_message")
-    found = _scan_card(raw)
+    if not isinstance(raw, (list, tuple)) or not any(_is_reply(part) for part in raw):
+        return None
+    parts = []
+    for segment in raw:
+        if not isinstance(segment, dict) or str(segment.get("type", "")).lower() != "text":
+            continue
+        data = segment.get("data")
+        if isinstance(data, dict):
+            data = data.get("text")
+        value = data or segment.get("text")
+        if isinstance(value, str):
+            parts.append(value)
+    return " ".join(parts).strip()
+
+
+def extract_auto_link_target(message: dict[str, Any]) -> str | None:
+    found = _scan_card(message.get("raw_message"))
     if found:
         return found
-    for field in ("processed_plain_text", "text", "message"):
-        text = message.get(field)
+    own_text = _reply_text(message)
+    texts = [own_text] if own_text is not None else [
+        message.get(field) for field in ("processed_plain_text", "text", "message")
+    ]
+    for text in texts:
         if not isinstance(text, str):
             continue
+        text = strip_host_reply_prefix(text)
         for candidate in _json_candidates(text):
             found = _scan_card(candidate)
             if found:
@@ -132,7 +176,7 @@ def reply_id(message: dict[str, Any], kwargs: dict[str, Any]) -> str:
                 return match[1].strip()
         elif isinstance(raw, (list, tuple)):
             for segment in raw:
-                if not isinstance(segment, dict) or segment.get("type") != "reply":
+                if not _is_reply(segment):
                     continue
                 value = segment.get("target_message_id") or segment.get("data")
                 if isinstance(value, dict):
@@ -142,7 +186,13 @@ def reply_id(message: dict[str, Any], kwargs: dict[str, Any]) -> str:
     return ""
 
 
+def quoted_text(message: dict[str, Any], text: str) -> str:
+    own_text = _reply_text(message)
+    return strip_host_reply_prefix(own_text if own_text is not None else text)
+
+
 def quoted_target(message: dict[str, Any], text: str) -> str | None:
+    text = quoted_text(message, text)
     target = extract_auto_link_target(message)
     if not target and text != message.get("processed_plain_text"):
         target = extract_auto_link_target({"text": text})

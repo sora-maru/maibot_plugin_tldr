@@ -18,7 +18,7 @@ if __package__:
     from .tldr_core.models import SummaryResult
     from .tldr_core.pipeline import SummaryMode, TldrPipeline
     from .tldr_core.extractors import ChatExtractor
-    from .tldr_core.auto_link import extract_auto_link_target, ignored_domains, quoted_target, reply_id
+    from .tldr_core.auto_link import extract_auto_link_target, ignored_domains, quoted_target, quoted_text, reply_id
     from .tldr_core.models import SourceType
     from .tldr_core.router import Route, route_target
     from .tldr_core.bili_auth import BiliCredentialStore, BiliLoginError, BiliQrLoginClient, resolve_bilibili_credential
@@ -29,7 +29,7 @@ else:
     from tldr_core.models import SummaryResult
     from tldr_core.pipeline import SummaryMode, TldrPipeline
     from tldr_core.extractors import ChatExtractor
-    from tldr_core.auto_link import extract_auto_link_target, ignored_domains, quoted_target, reply_id
+    from tldr_core.auto_link import extract_auto_link_target, ignored_domains, quoted_target, quoted_text, reply_id
     from tldr_core.models import SourceType
     from tldr_core.router import Route, route_target
     from tldr_core.bili_auth import BiliCredentialStore, BiliLoginError, BiliQrLoginClient, resolve_bilibili_credential
@@ -83,7 +83,7 @@ def _version() -> str:
             return version
     except (OSError, ValueError, TypeError, KeyError):
         pass
-    return "0.1.8"
+    return "0.1.9"
 
 
 def _proxy_status(proxy: str) -> str:
@@ -234,7 +234,7 @@ class TldrPlugin(MaiBotPlugin):
                     if err.stage != "route":
                         raise
             try:
-                redacted = ChatExtractor._redact(text).strip()
+                redacted = ChatExtractor._redact(quoted_text(quoted, text)).strip()
             except ValueError:
                 return QUOTE_MISSING
             if len(redacted) >= 60:

@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "id": "github.sora-maru.tldr",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "name": "MaiBot 长内容省流助手",
   "description": "用 /省流 或自动链接归纳微信公众号、B 站视频与图文、贴吧、微博、NGA、小黑盒、小红书、网页、GitHub 和授权群聊，支持图片卡片与文字输出。",
   "author": {
