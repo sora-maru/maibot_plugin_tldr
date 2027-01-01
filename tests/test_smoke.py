@@ -69,7 +69,9 @@ def test_default_config_and_chinese_schema():
     assert whitelist["label"] == "群聊白名单（QQ 群号）"
     assert "留空则禁止所有群聊" in whitelist["description"]
     assert "123456789" in whitelist["hint"]
-    for section in sections.values():
+    assert sections.keys() == defaults.keys()
+    for name, section in sections.items():
+        assert section["fields"].keys() == defaults[name].keys()
         assert HAN.search(section["description"])
         for field in section["fields"].values():
             assert HAN.search(field["label"])
@@ -98,6 +100,8 @@ def test_invalid_config_rejected(invalid):
 def test_manifest_and_sdk_components():
     manifest = json.loads((ROOT / "_manifest.json").read_text(encoding="utf-8"))
     assert manifest["manifest_version"] == 2
+    assert manifest["version"] == "0.1.10"
+    assert manifest["sdk"] == {"min_version": "2.23.0", "max_version": "2.99.99"}
     assert manifest["plugin_type"] == "tool"
     icon = manifest["display"]["icon"]
     assert icon == {"type": "local", "value": "assets/icon.png", "fallback": "file-text"}

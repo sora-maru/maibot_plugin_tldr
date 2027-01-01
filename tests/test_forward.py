@@ -98,6 +98,27 @@ def test_card_then_forward(mode):
     send.text.assert_not_awaited()
 
 
+@pytest.mark.parametrize("channel", ["hybrid", "forward"])
+@pytest.mark.parametrize("sent", [True, False])
+def test_summary_post_delivery_errors(channel, sent):
+    card = channel == "hybrid"
+    plugin, send = setup_plugin(enabled=card, forward_long_text=not card)
+    plugin.ctx.render = SimpleNamespace(html2png=AsyncMock(return_value={"image_base64": "image"}))
+    delivery = getattr(send, channel)
+    delivery.return_value = {"sent": sent, "post_delivery_errors": ["private-detail"]}
+    text = format_summary(SUMMARY)
+    assert asyncio.run(plugin._send_summary(SUMMARY, "group")) == (True, text)
+    delivery.assert_awaited_once()
+    assert send.hybrid.await_count + send.forward.await_count == 1
+    if sent:
+        send.text.assert_not_awaited()
+    else:
+        send.text.assert_awaited_once_with(text, "group")
+    warnings = plugin.ctx.logger.warning.call_args_list
+    assert sum(f"send.{channel}" in call.args[0] and "1 项" in call.args[0] for call in warnings) == 1
+    assert "private-detail" not in str(warnings)
+
+
 def test_real_sdk_forward_rpc():
     plugin, _ = setup_plugin()
     rpc = AsyncMock(return_value={"success": True, "sent": True, "message_id": "m1"})

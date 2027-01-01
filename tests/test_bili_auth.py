@@ -622,6 +622,24 @@ def test_login_error_never_echoes_raw_network_exception(tmp_path, monkeypatch):
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("sent", [True, False])
+def test_login_post_delivery_errors(tmp_path, monkeypatch, sent):
+    plugin, ctx = make_plugin(tmp_path)
+    client = SimpleNamespace(
+        generate_qrcode=AsyncMock(return_value=QrCodeInfo("url", "key", "image")),
+        poll=AsyncMock(return_value=LoginPollResult(86038, "expired")),
+    )
+    monkeypatch.setattr("plugin.BiliQrLoginClient", lambda: client)
+    monkeypatch.setattr("plugin.asyncio.sleep", AsyncMock())
+    ctx.send.hybrid.return_value = {"sent": sent, "post_delivery_errors": ["private-detail"]}
+    asyncio.run(plugin._login_worker("s"))
+    ctx.send.hybrid.assert_awaited_once()
+    assert client.poll.await_count == int(sent)
+    ctx.send.text.assert_awaited_once()
+    assert ("过期" if sent else "发送失败") in ctx.send.text.await_args.args[0]
+    ctx.logger.warning.assert_called_once_with("send.hybrid 登录二维码 后置处理错误：1 项")
+
+
 def test_login_expired_and_failed_delivery_never_saves(tmp_path, monkeypatch):
     async def exercise():
         plugin, ctx = make_plugin(tmp_path)

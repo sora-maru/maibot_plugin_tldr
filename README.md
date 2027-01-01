@@ -3,8 +3,8 @@
 面向 MaiBot 的长内容摘要插件，支持公开来源抽取、结构化摘要和卡片/文本双重输出。
 
 - 插件 ID：`github.sora-maru.tldr`
-- 当前版本：`0.1.9`
-- 适用环境：`MaiBot 1.4.8 – 1.5.x / 插件 SDK 2.23 – 2.24`
+- 当前版本：`0.1.10`
+- 兼容范围：MaiBot Host `1.4.8–1.5.x`，插件 SDK `2.23.0–2.99.99`。本版适配 Host `v1.5.1` 和 SDK `v2.25.0`。
 
 ## 一、功能概览
 
@@ -71,7 +71,7 @@
 - **运行本地测试**：从工作区根目录在已安装 pytest、Pydantic 和 msgpack 的 Python 环境执行：
 
   ```powershell
-  $env:MAIBOT_PLUGIN_SDK_PATH = (Resolve-Path work/maibot-sdk-v2.24.0).Path
+  $env:MAIBOT_PLUGIN_SDK_PATH = (Resolve-Path work/tldr-sdk-2.25.0).Path
   $env:PYTHONPATH = "$env:MAIBOT_PLUGIN_SDK_PATH;$(Resolve-Path outputs/maibot_plugin_tldr)"
   python -m pytest outputs/maibot_plugin_tldr/tests -q
   ```

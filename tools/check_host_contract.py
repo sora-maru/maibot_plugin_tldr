@@ -9,9 +9,10 @@ import importlib.util
 import json
 import logging
 import sys
+import tomllib
 import types
 import typing
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 
 def package(name: str, path: Path) -> types.ModuleType:
@@ -27,6 +28,17 @@ def load(name: str, path: Path) -> types.ModuleType:
     sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def read_host_version(host: Path) -> str:
+    try:
+        metadata = tomllib.loads((host / "pyproject.toml").read_text(encoding="utf-8"))
+        version = metadata.get("project", {}).get("version")
+        if isinstance(version, str) and version.strip():
+            return version.strip()
+    except (OSError, ValueError):
+        pass
+    return "1.5.1"
 
 
 def check_contract(host: Path, root: Path) -> dict:
@@ -45,21 +57,31 @@ def check_contract(host: Path, root: Path) -> dict:
     diagnostic.diagnostic_stage = lambda *args, **kwargs: contextlib.nullcontext()
     sys.modules[diagnostic.__name__] = diagnostic
     runtime = sys.modules["src.plugin_runtime"]
-    runtime.detect_host_application_version = lambda *args: "1.5.0"
+    host_version = read_host_version(host)
+    runtime.detect_host_application_version = lambda *args: host_version
     runtime.ENV_LOCAL_PLUGIN_SDK_PATH = "MAIBOT_PLUGIN_SDK_PATH"
     validator_module = importlib.import_module("src.plugin_runtime.runner.manifest_validator")
     manifest = json.loads((root / "_manifest.json").read_text(encoding="utf-8"))
+    icon = manifest["display"]["icon"]
+    assert icon["type"] == "local"
+    value = icon["value"].strip()
+    relative = PureWindowsPath(value)
+    assert not relative.anchor and ".." not in relative.parts and "\x00" not in value, value
+    assert relative.suffix.lower() in {".jpg", ".jpeg", ".png", ".svg", ".webp"}, value
+    path = (root / value).resolve()
+    assert path.is_relative_to(root.resolve()) and path.is_file(), path
+    assert path.stat().st_size <= 512 * 1024, path
     matrix = []
-    for host_version in ("1.4.8", "1.4.10", "1.5.0"):
-        for sdk_version in ("2.23.0", "2.24.0"):
-            validator = validator_module.ManifestValidator(host_version=host_version, sdk_version=sdk_version, project_root=host)
+    for matrix_host in ("1.4.8", "1.4.10", "1.5.0", "1.5.1"):
+        for sdk_version in ("2.23.0", "2.24.0", "2.25.0"):
+            validator = validator_module.ManifestValidator(host_version=matrix_host, sdk_version=sdk_version, project_root=host)
             assert validator.validate(manifest), validator.errors
             assert not validator.errors and not validator.warnings, (validator.errors, validator.warnings)
-            matrix.append(f"{host_version} / {sdk_version}")
+            matrix.append(f"{matrix_host} / {sdk_version}")
     schema = importlib.import_module("src.plugin_runtime.webui_schema")
     extension = schema.load_webui_extension(str(root))
     loader_module = importlib.import_module("src.plugin_runtime.runner.plugin_loader")
-    loader = loader_module.PluginLoader(host_version="1.5.0")
+    loader = loader_module.PluginLoader(host_version=host_version)
     parsed = validator_module.PluginManifest.model_validate(manifest)
     before = list(sys.path)
     meta = loader._load_single_plugin(parsed.id, root, parsed, root / "plugin.py")

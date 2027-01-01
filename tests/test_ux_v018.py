@@ -572,7 +572,7 @@ def test_status_private_admin_only_and_redaction():
     success, report, level = command(plugin, "状态", user_info={"user_id": "99"})
     assert success and level == 2
     assert not any(marker in report for marker in ("private-", "781239", "blocked.example", "@"))
-    for label in ("v0.1.9", "手动 SESSDATA", "https://proxy.example:9443", "微信公众号", "百度贴吧", "微博", "NGA",
+    for label in ("v0.1.10", "手动 SESSDATA", "https://proxy.example:9443", "微信公众号", "百度贴吧", "微博", "NGA",
                   "小黑盒", "小红书", "GitHub", "通用网页", "群聊爬楼", "总开关", "命令", "工具", "超时", "重试",
                   "同群间隔：15", "允许群数：1", "忽略网页域名数：1", "自动内容块上限：2", "卡片最小字数：0", "阈值：200"):
         assert label in report
@@ -590,7 +590,7 @@ def test_status_fallback_and_login_labels(source, label):
     plugin, _ = setup()
     with patch("plugin.Path.read_text", side_effect=OSError), patch("plugin.resolve_bilibili_credential", return_value=({"sessdata": "sensitive"}, source)):
         report = command(plugin, "状态", is_local_operator=True)[1]
-    assert label in report and "未配置（直连）" in report and "0.1.9" in report and "sensitive" not in report
+    assert label in report and "未配置（直连）" in report and "0.1.10" in report and "sensitive" not in report
 
 
 @pytest.mark.parametrize("section,key,default,label,bounds", [

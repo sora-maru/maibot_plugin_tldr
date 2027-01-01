@@ -83,7 +83,7 @@ def _version() -> str:
             return version
     except (OSError, ValueError, TypeError, KeyError):
         pass
-    return "0.1.9"
+    return "0.1.10"
 
 
 def _proxy_status(proxy: str) -> str:
@@ -289,6 +289,14 @@ class TldrPlugin(MaiBotPlugin):
             f"长文本合并转发：{switch(card.forward_long_text)}｜阈值：{card.forward_threshold_chars} 字",
         ])
 
+    def _is_delivered(self, result: object, channel: str) -> bool:
+        if not isinstance(result, dict):
+            return result is True
+        errors = result.get("post_delivery_errors")
+        if isinstance(errors, (list, tuple, set)) and errors:
+            self.ctx.logger.warning(f"{channel} 后置处理错误：{len(errors)} 项")
+        return result.get("sent") is True
+
     async def _login_worker(self, stream_id: str) -> None:
         reply = "二维码已过期或登录超时，请重新执行 /省流 登录。"
         try:
@@ -298,7 +306,7 @@ class TldrPlugin(MaiBotPlugin):
                 {"type": "image", "content": qr.image_b64},
                 {"type": "text", "content": "请用 B 站客户端扫码确认，有效期 3 分钟。"},
             ], stream_id, return_details=True)
-            if not (sent is True or isinstance(sent, dict) and sent.get("sent") is True):
+            if not self._is_delivered(sent, "send.hybrid 登录二维码"):
                 raise BiliLoginError("二维码发送失败，请重新执行 /省流 登录。")
             deadline = time.monotonic() + 180
             while time.monotonic() < deadline:
@@ -340,7 +348,7 @@ class TldrPlugin(MaiBotPlugin):
             except Exception as exc:
                 self.ctx.logger.warning("省流合并转发失败，回退为普通文字：%s", type(exc).__name__)
             else:
-                if result is True or (isinstance(result, dict) and result.get("sent") is True):
+                if self._is_delivered(result, "send.forward 合并转发"):
                     return True, text
                 self.ctx.logger.warning("省流合并转发未送达，回退为普通文字")
         sent = await self.ctx.send.text(text, stream_id)
@@ -372,8 +380,7 @@ class TldrPlugin(MaiBotPlugin):
             except Exception as exc:
                 self.ctx.logger.warning("省流卡片投递状态不明：%s", type(exc).__name__)
                 return False, ""
-            delivered = result is True or (isinstance(result, dict) and result.get("sent") is True)
-            if delivered:
+            if self._is_delivered(result, "send.hybrid 摘要卡片"):
                 return True, text
         return await self._send_text_or_forward(summary, text, stream_id, account_id=account_id)
 
